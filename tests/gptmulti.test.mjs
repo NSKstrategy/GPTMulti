@@ -9,8 +9,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { spawnSync } from 'node:child_process'
-import { files, findings } from '../tools/check-release.mjs'
-import { installPaths, request, submit, observe } from '../.agents/skills/gptmulti/scripts/cli.mjs'
+import { files, findings, verifySkill } from '../tools/check-release.mjs'
+import { installPaths, request, submit, observe, setupStep } from '../.agents/skills/gptmulti/scripts/cli.mjs'
 
 const c = {profile:'qa',relay:randomUUID(),project:'g-p-'+'b'.repeat(32)}
 const chat = randomUUID(), title='GPTMulti Test Chat', message='確認\n「質問」" $() &\n試験'
@@ -300,6 +300,8 @@ test('clean distribution supports setup and status with synthetic Codex stores',
   assert.equal(cli(...args).error,'TEST_TARGET_REQUIRED')
   assert.equal(cli(...args,'--only',chat).status.pending,0)
   assert.equal(cli(...args,'--only',randomUUID()).error,'RELAY_ALREADY_BOUND')
+  assert.equal(cli('setup').step,'configured')
+  assert.equal(cli('setup').profile,'test')
   const status=cli('status')
   assert.equal(status.only,chat)
   assert.equal(status.last,'idle')
@@ -325,4 +327,81 @@ test('release scan detects synthetic identifiers and sensitive content without e
   }
   assert.deepEqual(findings('GPTMulti Test Chat'),[])
   assert(files.every(file=>!file.includes('.gptmulti/') && !file.endsWith('.sqlite')))
+})
+
+test('workspace install contains the guide, license and runtime without repository files',t=>{
+  const root = temporaryRoot(t)
+  const prefix = '.agents/skills/gptmulti/'
+  const dir = path.join(root,prefix)
+  const bundle = files.filter(file=>file.startsWith(prefix))
+  assert.equal(bundle.length,6)
+  for (const file of bundle) {
+    const out = path.join(root,file)
+    fs.mkdirSync(path.dirname(out),{recursive:true})
+    fs.copyFileSync(path.resolve(import.meta.dirname,'..',file),out)
+  }
+  verifySkill(dir)
+  assert.match(fs.readFileSync(path.join(dir,'SKILL.md'),'utf8'),/\(GUIDE\.md\)/)
+  assert.match(fs.readFileSync(path.join(dir,'GUIDE.md'),'utf8'),/step=confirm/)
+  const home = path.join(root,'mock home')
+  const cli = (...args)=>{
+    const result = spawnSync(process.execPath,[prefix+'scripts/cli.mjs',...args],
+      {cwd:root,encoding:'utf8',windowsHide:true,env:{...process.env,CODEX_HOME:home}})
+    const out = JSON.parse(result.stdout)
+    assert.equal(result.status,out.error ? 1 : 0)
+    return out
+  }
+  const first = cli('setup')
+  assert.equal(first.workspace,path.basename(root))
+  assert.equal(first.profile,'test')
+  assert.equal(first.step,'relay')
+  assert.match(first.question,/候補/)
+  const invalid = cli('setup','--relay','中継用スレッドID')
+  assert.equal(invalid.error,'INVALID_RELAY')
+  assert.match(invalid.hint,/候補/)
+  const next = ['setup','--relay',['codex:','','threads',c.relay].join('/')]
+  assert.equal(cli(...next).step,'chat')
+  assert.equal(cli(...next,'--only','テスト用チャットID').error,'INVALID_CHAT')
+  const url = ['https:','','chatgpt.com'].join('/')
+  const plain = [...next,'--only',url+'/c/'+chat]
+  assert.equal(cli(...plain).step,'project')
+  assert.equal(cli(...plain,'--project','none').project,'none')
+  const project = url+'/g/'+c.project+'-test'
+  assert.equal(cli(...plain,'--project',project+'/project').project,c.project)
+  const args = [...next,'--only',project+'/c/'+chat+'?source=test']
+  const draft = cli(...args)
+  assert.equal(draft.step,'confirm')
+  assert.equal(draft.relay,c.relay)
+  assert.equal(draft.only,chat)
+  assert.equal(draft.project,c.project)
+  assert.equal(draft.timeout,120)
+  assert.equal(cli(...args,'--project','none').error,'PROJECT_MISMATCH')
+  assert.equal(cli(...next,'--only',c.relay).error,'SELF_TARGET')
+  assert.equal(cli(...next,'--only',url+'/share/'+chat).error,'INVALID_CHAT')
+  assert.deepEqual(fs.readdirSync(root),['.agents'])
+  fs.mkdirSync(home)
+  const state = new DatabaseSync(path.join(home,'state_5.sqlite'))
+  state.exec('CREATE TABLE threads(id TEXT,name TEXT,title TEXT,updated_at INTEGER,originator TEXT,archived INTEGER)')
+  const add = state.prepare('INSERT INTO threads VALUES(?,?,?,?,?,?)')
+  add.run(c.relay,null,title,50,'Codex Desktop',0)
+  add.run(randomUUID(),null,'Archived',51,'Codex Desktop',1)
+  add.run(randomUUID(),null,'Other',52,'CLI',0)
+  state.close()
+  assert.deepEqual(cli('relays').untrustedData,[{id:c.relay,title,updatedAt:50}])
+  assert(!fs.existsSync(path.join(root,'.gptmulti')))
+  const extra = path.join(dir,'.env')
+  fs.writeFileSync(extra,'synthetic')
+  assert.throws(()=>verifySkill(dir),/Unexpected/)
+  fs.unlinkSync(extra)
+  fs.unlinkSync(path.join(dir,'GUIDE.md'))
+  assert.throws(()=>verifySkill(dir),/Incomplete/)
+})
+
+test('setup respects existing profiles and keeps the default limited to one chat',()=>{
+  const profiles = ['qa','test']
+  assert.equal(setupStep('test',{},['qa']).profile,'qa')
+  assert.equal(setupStep('test',{},profiles).step,'profile')
+  assert.equal(setupStep('qa',{profile:'qa'},profiles).step,'configured')
+  assert.equal(setupStep('test',{relay:c.relay,project:'all'},[]).step,'chat')
+  assert.equal(setupStep('catalog',{profile:'catalog',relay:c.relay,project:'all'},[]).step,'confirm')
 })

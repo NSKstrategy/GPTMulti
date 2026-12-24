@@ -7,6 +7,8 @@
 !/.agents/skills/gptmulti/scripts/
 !/tests/
 !/tools/
+!/.agents/skills/gptmulti/GUIDE.md
+!/.agents/skills/gptmulti/LICENSE
 !/.agents/skills/gptmulti/SKILL.md
 !/.agents/skills/gptmulti/scripts/cli.mjs
 !/.agents/skills/gptmulti/scripts/local.mjs

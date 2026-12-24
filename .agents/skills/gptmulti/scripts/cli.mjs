@@ -5,12 +5,13 @@ import { parseArgs } from 'node:util'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { hash, instruction, projectId, uuid } from './protocol.mjs'
-import { Ledger, Reader, enqueue, fail, snapshot } from './local.mjs'
+import { Ledger, Reader, enqueue, fail, snapshot, recentRelays } from './local.mjs'
 
 const root = path.resolve(import.meta.dirname,'../../../..')
 const priv = path.join(root,'.gptmulti')
 const operations = ['projects','chats','resolve','read','send']
 const keys = {
+  setup:'relay project only timeout', relays:'home',
   init:'relay project only exe home timeout', status:'', history:'',
   projects:'', chats:'cursor', resolve:'title', read:'chat title turns',
   send:'chat title text stdin approved repeat-of', result:'id', wait:'id timeout',
@@ -53,19 +54,71 @@ export function installPaths(v, env = process.env, homeDir = os.homedir()) {
   return {exe,home:path.resolve(home)}
 }
 
-function configure(profile,v,configPath) {
-  const relay = checked(v.relay,uuid)
-  const project = ['none','all'].includes(v.project) ? v.project : checked(v.project,projectId)
-  const only = v.only === undefined ? undefined : checked(v.only,uuid)
+// Parse links locally. Only the validated identifiers reach configuration.
+function relayId(input) {
+  const id = String(input ?? '').trim().replace(/^codex:\/\/threads\/([a-f0-9-]+)\/?$/i,'$1').toLowerCase()
+  if (!uuid.test(id)) fail('INVALID_RELAY')
+  return id
+}
+
+function chatTarget(raw) {
+  const value = raw.trim().toLowerCase()
+  if (uuid.test(value)) return {only:value}
+  const match = /^https:\/\/chatgpt\.com\/(?:g\/(g-p-[a-f0-9]{32})(?:-[^/?#]+)?\/)?c\/([a-f0-9-]+)\/?(?:[?#].*)?$/.exec(value)
+  if (!match || !uuid.test(match[2])) fail('INVALID_CHAT')
+  return {only:match[2],scope:match[1]}
+}
+
+function scopeId(raw) {
+  const value = String(raw ?? '').trim().toLowerCase()
+  if (['all','none'].includes(value) || projectId.test(value)) return value
+  const m = /^https:\/\/chatgpt\.com\/g\/(g-p-[a-f0-9]{32})(?:-[^/?#]+)?\/project\/?(?:[?#].*)?$/.exec(value)
+  if (!m) fail('INVALID_PROJECT')
+  return m[1]
+}
+
+export function setupFields(profile,v) {
+  const relay = relayId(v.relay)
+  const {only,scope} = v.only === undefined ? {} : chatTarget(v.only)
+  const project = scopeId(v.project ?? scope)
+  if (scope && project !== scope) fail('PROJECT_MISMATCH')
+  if (only === relay) fail('SELF_TARGET')
   if (profile === 'test' && !only) fail('TEST_TARGET_REQUIRED')
   if (only && project === 'all') fail('NEED_PROJECT')
-  const {exe,home} = installPaths(v)
-  const c = {profile,relay,project,only,exe,home,timeout:integer(v.timeout ?? 120,1,1800)}
+  return {profile,relay,project,only,timeout:integer(v.timeout ?? 120,1,1800)}
+}
+
+// One prompt at a time. No configuration, database writes or network in setup.
+export function setupStep(profile,v,profiles) {
+  if (!v.profile && profiles.length > 1) return {step:'profile',profiles,question:'どの設定を使いますか？'}
+  if (!v.profile && profiles.length === 1) profile = profiles[0]
+  if (profiles.includes(profile)) return {step:'configured',profile}
+  if (v.relay === undefined) return {step:'relay',profile,
+    question:'中継に使うデスクトップ版Codexの会話を選びます。最近の候補を表示しますか？ スレッドのリンクやIDでも指定できます。'}
+  const relay = relayId(v.relay)
+  if (profile === 'test' && v.only === undefined) return {step:'chat',profile,relay,
+    question:'対象にする通常のChatGPTの会話を1件、アドレスバーのURLまたは会話IDで指定してください。共有リンクの作成は不要です。'}
+  const chat = v.only === undefined ? {} : chatTarget(v.only)
+  if (chat.only === relay) fail('SELF_TARGET')
+  if (v.project === undefined && !chat.scope) return {step:'project',profile,relay,only:chat.only,
+    question:chat.only ? 'この会話はChatGPTのプロジェクトに所属していますか？ 未所属なら「未所属」、所属していればプロジェクトのURLかIDを教えてください。'
+      : '対象は、一覧検索のみ、未所属、特定のChatGPTプロジェクトのどれですか？'}
+  return {step:'confirm',...setupFields(profile,v),question:'この内容を現在のOrcaプロジェクトに保存しますか？'}
+}
+
+function configure(profile,v,configPath) {
+  const fields = setupFields(profile,v)
+  const {relay,project,only} = fields
+  const c = {...fields,...installPaths(v)}
   const status = snapshot(c)
+  fs.mkdirSync(priv,{recursive:true,mode:0o700})
   for (const name of fs.readdirSync(priv).filter(n=>n.endsWith('.json'))) {
     const existing = JSON.parse(fs.readFileSync(path.join(priv,name),'utf8'))
     if (existing.relay === relay) fail('RELAY_ALREADY_BOUND')
   }
+  if (fs.existsSync(configPath)) fail('PROFILE_EXISTS')
+  const ignore = path.join(priv,'.gitignore')
+  if (!fs.existsSync(ignore)) fs.writeFileSync(ignore,'*\n',{flag:'wx',mode:0o600})
   fs.writeFileSync(configPath,JSON.stringify(c,null,2)+'\n',{flag:'wx',mode:0o600})
   return {profile,relay,project,only,timeout:c.timeout,status}
 }
@@ -138,8 +191,16 @@ async function main() {
     const {op,v,profile} = parse(process.argv.slice(2))
     if (fs.realpathSync.native(process.cwd()).toLowerCase() !== fs.realpathSync.native(root).toLowerCase())
       fail('RUN_FROM_GPTMULTI_ROOT')
-    fs.mkdirSync(priv,{recursive:true,mode:0o700})
-    db = new Ledger(path.join(priv,'ledger.sqlite'))
+    if (op === 'setup') {
+      const profiles = fs.existsSync(priv) ? fs.readdirSync(priv)
+        .filter(n=>/^[a-z][a-z0-9-]{0,39}\.json$/.test(n)).map(n=>n.slice(0,-5)).sort() : []
+      return {workspace:path.basename(root),...setupStep(profile,v,profiles)}
+    }
+    if (op === 'relays') {
+      const home = v.home ?? (process.env.CODEX_HOME || path.join(os.homedir(),'.codex'))
+      if (!path.isAbsolute(home)) fail('ABSOLUTE_HOME_REQUIRED')
+      return {untrustedData:recentRelays(home)}
+    }
     const file = path.join(priv,profile+'.json')
     if (op === 'init') return configure(profile,v,file)
     if (!fs.existsSync(file)) fail('PROFILE_NOT_FOUND')
@@ -150,6 +211,7 @@ async function main() {
         typeof c.exe !== 'string' || !path.isAbsolute(c.exe) || path.basename(c.exe).toLowerCase() !== 'codex.exe' ||
         (!projectId.test(c.project) && !['all','none'].includes(c.project)) ||
         (profile==='test' && !uuid.test(c.only))) fail('BAD_CONFIG')
+    db = new Ledger(path.join(priv,'ledger.sqlite'))
     if (op === 'history') return {profile,requests:db.history(c.relay)}
     if (op === 'status') {
       const active = db.active(c.relay)
@@ -188,9 +250,18 @@ async function main() {
       CODEX_DB_UNAVAILABLE: 'Codexの管理DBを読めません。アクセス権とバージョンを確認し、登録済みの要求は同じIDでresultまたはwaitを使ってください。',
       CODEX_EXE_REQUIRED: 'init --exe に信頼できるcodex.exeの絶対パスを指定してください。',
       ABSOLUTE_HOME_REQUIRED: 'init --home にCodexホームの絶対パスを指定してください。',
-      PROFILE_NOT_FOUND: 'GUIDE.md の初期設定を確認してください。設定は配布物に含まれません。',
+      PROFILE_NOT_FOUND: 'このプロジェクトの設定がありません。チャットで「GPTMultiの初期設定を始めて」と依頼してください。',
+      PROFILE_EXISTS: 'この設定名は使用済みです。既存設定は変更していません。',
+      INVALID_RELAY: '中継にはデスクトップ版CodexのスレッドIDかリンクを指定してください。候補は relays で確認できます。',
+      INVALID_CHAT: '通常のChatGPTの会話IDか、アドレスバーの会話URLを指定してください。共有リンクは使えません。',
+      INVALID_PROJECT: 'ChatGPTのプロジェクトURLかIDを指定してください。未所属は none、一覧専用は all です。',
+      PROJECT_MISMATCH: '会話URLと指定されたプロジェクトが一致しません。所属先を確認してください。',
+      SELF_TARGET: '中継スレッドと通常のChatGPTの会話には別々のIDが必要です。',
+      NOT_DESKTOP_RELAY: 'デスクトップ版Codexの有効なスレッドを選んでください。',
+      RELAY_ALREADY_BOUND: 'この中継は既にこの作業場所の設定に登録されています。既存設定を確認してください。',
+      NEED_PROJECT: '会話を指定する場合は、未所属または所属先のプロジェクトを指定してください。',
       TEST_TARGET_REQUIRED: 'test には --only で検証チャットのUUIDを指定してください。',
-      USAGE: 'GUIDE.md を参照してください。初回設定は init、状態確認は status です。'
+      USAGE: 'GUIDE.md を参照してください。初回設定の確認は setup、状態確認は status です。'
     }
     return {error:code,id:e.requestId??id,stage,hint:hints[code]}
   } finally { db?.close() }

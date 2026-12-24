@@ -5,6 +5,8 @@ import { execFileSync } from 'node:child_process'
 
 const root = path.resolve(import.meta.dirname,'..')
 export const files = Object.freeze([
+  '.agents/skills/gptmulti/GUIDE.md',
+  '.agents/skills/gptmulti/LICENSE',
   '.agents/skills/gptmulti/SKILL.md',
   '.agents/skills/gptmulti/scripts/cli.mjs',
   '.agents/skills/gptmulti/scripts/local.mjs',
@@ -32,7 +34,26 @@ export function findings(source) {
   return Object.keys(patterns).filter(key=>patterns[key].test(source))
 }
 
+// Orca shares the directory, including files that Git may ignore.
+export function verifySkill(dir) {
+  const prefix = '.agents/skills/gptmulti/'
+  const expected = new Set(files.filter(p=>p.startsWith(prefix)).map(p=>p.slice(prefix.length)))
+  function walk(folder,base='') {
+    if (fs.lstatSync(folder).isSymbolicLink()) throw Error('Link')
+    for (const entry of fs.readdirSync(folder,{withFileTypes:true})) {
+      const name = base+entry.name
+      const file = path.join(folder,entry.name)
+      if (entry.isDirectory() && name==='scripts') walk(file,'scripts/')
+      else if (!entry.isFile() || !expected.delete(name) || fs.statSync(file).size > 1024*1024)
+        throw Error('Unexpected package entry')
+    }
+  }
+  walk(dir)
+  if (expected.size) throw Error('Incomplete package')
+}
+
 function verify() {
+  verifySkill(path.join(root,'.agents/skills/gptmulti'))
   const errors = []
   const git = args => execFileSync('git',['--no-optional-locks',...args],
     {cwd:root,windowsHide:true,encoding:'utf8',stdio:['ignore','pipe','pipe']})

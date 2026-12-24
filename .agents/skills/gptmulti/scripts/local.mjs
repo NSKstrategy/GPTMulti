@@ -19,6 +19,19 @@ function lookup(home, file, sql, id) {
   } finally { db?.close() }
 }
 
+// Used only when the user asks for a shortlist. Never read message bodies.
+export function recentRelays(home) {
+  let db
+  try {
+    db = new DatabaseSync(path.join(home,'state_5.sqlite'),{readOnly:true,timeout:1500})
+    return db.prepare("SELECT id,substr(coalesce(nullif(name,''),title),1,64) AS title," +
+      " updated_at AS updatedAt FROM threads WHERE originator='Codex Desktop' AND archived=0" +
+      " ORDER BY updated_at DESC,id LIMIT 8").all()
+  } catch {
+    fail('CODEX_DB_UNAVAILABLE')
+  } finally { db?.close() }
+}
+
 export function locate(c) {
   const r = lookup(c.home,'state_5.sqlite',
     'SELECT rollout_path,originator,archived FROM threads WHERE id=?', c.relay)
