@@ -45,6 +45,8 @@ li::before{margin-inline-end:7px;color:var(--dot,var(--sub))}
 footer{justify-content:space-between;border-top:none}
 #add{background:light-dark(#155bc0,#86b6ff);color:light-dark(#fff,#0d233e);border:none}
 #feedback{font-weight:550}
+#session{padding:10px 15px;background:var(--soft);display:flex;gap:8px 14px;flex-wrap:wrap;align-items:center;border-bottom:1px solid var(--line)}
+#session div{flex:1 1 340px}#hint{display:block}#back{color:var(--blue)}#phrase{font-weight:600}
 #more,#empty,#note,#feedback{padding:5px 14px 9px;display:block}
 #more:empty,#empty:empty,#feedback:empty,[hidden]{display:none!important}
 #choice{min-width:0;max-width:100%;color:var(--ink);background:var(--soft);border:1px solid var(--line);border-radius:5px;padding:8px;font:inherit;resize:vertical;width:100%}
@@ -52,6 +54,8 @@ footer{justify-content:space-between;border-top:none}
 @media(max-width:480px){th,td{padding:7px 4px}body,td:nth-child(2),.badge,.reason{font-size:12px}#tree section{flex-basis:118px}nav button[aria-pressed]{font-size:12px}}
 </style>
 <header><strong>GPTMulti</strong><span id="heading"></span><small id="stamp"></small></header>
+<section id="session" hidden><div><strong id="until"></strong><small id="hint"></small></div>
+<button id="back"></button><button id="phrase"></button></section>
 <main>
 <aside><strong id="preview"></strong><div id="tree" aria-live="polite"></div></aside>
 <section>
@@ -71,6 +75,9 @@ footer{justify-content:space-between;border-top:none}
 'use strict'
 const dictionaries={
  ja:{
+   back:'一覧に戻る',reopen:'GPTMulti 一覧画面',refresh:'GPTMulti 一覧更新',copy:'呼び出し文をコピー',copied:'コピーしました',
+   expired:'登録受付は終了しました',readOnly:'閲覧専用',until:'登録受付は',end:'まで',viewEnd:'再読み込みは',
+   ask:'Orcaのチャットで「{cmd}」と入力してください。',newList:'最新の一覧は「GPTMulti 一覧更新」で取得できます。',
    heading:'チャット一覧',preview:'左ペインのプレビュー',check:'表示',project:'プロジェクト',title:'チャットタイトル',status:'状態',
    all:'すべて',active:'稼働中',unread:'未読',picked:'選択中',idle:'待機中',notLoaded:'未読込',unknown:'不明',
    none:'未所属',missing:'所属未確認',noTitle:'無題',empty:'該当するチャットはありません',unavailable:'プロジェクト名またはチャット情報を確認できません。',
@@ -80,6 +87,9 @@ const dictionaries={
    demo:'操作見本・登録なし',add:'Orcaの左ペインに追加',close:'中止',pending:'登録を照合中…',done:'登録を確認しました',failure:'結果を確認できません。再操作の前にOrcaの登録状況を確認してください。',cancelled:'中止しました',request:'GPTMulti 左ペインに追加'
  },
  en:{
+   back:'Back to list',reopen:'GPTMulti open picker',refresh:'GPTMulti refresh picker',copy:'Copy command',copied:'Copied',
+   expired:'Registration closed',readOnly:'View only',until:'Register until',end:'',viewEnd:'Reload until',
+   ask:'In Orca chat, type “{cmd}”.',newList:'Use “GPTMulti refresh picker” for a new list.',
    heading:'Chats',preview:'Sidebar preview',check:'Show',project:'Project',title:'Chat title',status:'Status',
    all:'All',active:'Running',unread:'Unread',picked:'Selected',idle:'Idle',notLoaded:'Not loaded',unknown:'Unknown',
    none:'No project',missing:'Unverified',noTitle:'Untitled',empty:'No matching chats',unavailable:'Project name or chat details unavailable.',
@@ -89,6 +99,9 @@ const dictionaries={
    demo:'Preview only',add:'Add to Orca sidebar',close:'Cancel',pending:'Verifying…',done:'Registration verified',failure:'Could not confirm registration. Check Orca before trying again.',cancelled:'Cancelled',request:'GPTMulti add to sidebar'
  },
  zh:{
+   back:'返回列表',reopen:'GPTMulti 打开列表',refresh:'GPTMulti 刷新列表',copy:'复制指令',copied:'已复制',
+   expired:'登记已结束',readOnly:'只读',until:'登记截止时间',end:'',viewEnd:'可重新加载至',
+   ask:'请在 Orca 聊天中输入“{cmd}”。',newList:'输入“GPTMulti 刷新列表”获取最新列表。',
    heading:'聊天列表',preview:'侧边栏预览',check:'显示',project:'项目',title:'聊天标题',status:'状态',
    all:'全部',active:'运行中',unread:'未读',picked:'已选择',idle:'空闲',notLoaded:'未加载',unknown:'未知',
    none:'未加入项目',missing:'未确认',noTitle:'无标题',empty:'没有匹配的聊天',unavailable:'无法确认项目名称或聊天信息。',
@@ -113,6 +126,25 @@ const put=(parent,tag,text,css='')=>{
 const selected=new Set()
 const filters=['all','active','unread','picked']
 let mode=cfg.running?'active':'all',locked=false
+const session=cfg.live&&cfg.session
+const storageKey='gptmulti:'+cfg.id+':'+location.pathname
+const remember=()=>{
+ if(!session)return
+ try{
+   if(locked)sessionStorage.removeItem(storageKey)
+   else sessionStorage.setItem(storageKey,JSON.stringify({mode,numbers:[...selected]}))
+ }catch{}
+}
+if(session){
+ locked=session.state!=='ready'||Date.now()>=session.until
+ try{
+   const previous=JSON.parse(sessionStorage.getItem(storageKey))
+   if(!locked&&previous){
+     if(filters.includes(previous.mode))mode=previous.mode
+     for(const r of cfg.rows)if(r.allowed&&previous.numbers.includes(r.n))selected.add(r.n)
+   }
+ }catch{}
+}
 const matches=(r,f)=>f==='all'||(f==='picked'?selected.has(r.n):f==='unread'?r.unread:r.state===f)
 const group=rows=>{
  const groups=new Map()
@@ -139,6 +171,7 @@ const buttons=filters.map(f=>{
  return b
 })
 function summary(){
+ remember()
  const tree=el('tree')
  tree.replaceChildren()
  const picked=cfg.rows.filter(x=>selected.has(x.n))
@@ -198,9 +231,37 @@ function paint(){
  el('empty').textContent=list.childElementCount?'':tr.empty
  summary()
 }
+function showSession(){
+ if(!session)return
+ const now=Date.now(),stale=now>=cfg.created+30*60*1000
+ const clock=time=>new Date(time).toLocaleTimeString(document.documentElement.lang,{hour:'2-digit',minute:'2-digit'})
+ if(session.state==='ready'&&(now>=session.until||stale)){
+   session.state='expired'
+   locked=true
+   paint()
+ }
+ const cmd=stale?tr.refresh:tr.reopen
+ el('session').hidden=false
+ el('back').textContent=tr.back
+ el('back').onclick=()=>{mode='all';paint();window.scrollTo(0,0)}
+ el('until').textContent=locked?
+    (tr[session.state]||tr.expired)+(session.state==='done'?' · '+session.count:'')+'　'+tr.readOnly:
+    tr.until+' '+clock(session.until)+tr.end
+ el('hint').textContent=(now<session.viewUntil?tr.viewEnd+' '+clock(session.viewUntil)+tr.end+'　':'')+
+    tr.ask.replace('{cmd}',cmd)+(stale?'':' '+tr.newList)
+ el('phrase').textContent=tr.copy
+ el('phrase').onclick=async()=>{
+   try{await navigator.clipboard.writeText(cmd);el('phrase').textContent=tr.copied}
+   catch{const rng=document.createRange();rng.selectNodeContents(el('hint'));getSelection().removeAllRanges();getSelection().addRange(rng)}
+ }
+ el('add').hidden=el('close').hidden=locked
+ if(locked)el('note').textContent=tr.ask.replace('{cmd}',cmd)
+}
 async function submit(cancel){
+ showSession()
  if(locked||!cfg.live||(!cancel&&!selected.size))return
  locked=true
+ if(session)session.state='pending'
  el('close').disabled=true
  el('feedback').textContent=tr.pending
  paint()
@@ -208,12 +269,28 @@ async function submit(cancel){
    const numbers=cancel?[]:cfg.rows.filter(row=>selected.has(row.n)).map(row=>row.n)
    const r=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cancel,numbers})})
    const data=await r.json()
+   if(session){
+     session.state=data.ok?(cancel?'cancelled':'done'):data.error==='PICKER_CLOSED'?'expired':'failure'
+     session.count=data.count||0
+   }
    el('feedback').textContent=data.ok?(cancel?tr.cancelled:tr.done+' · '+data.count):tr.failure+' '+data.error
- }catch{el('feedback').textContent=tr.failure}
+ }catch{if(session)session.state='failure';el('feedback').textContent=tr.failure}
+ showSession()
+ if(session)window.scrollTo(0,0)
 }
 el('choice').onclick=()=>el('choice').select()
 el('add').onclick=()=>submit(false)
 el('close').onclick=()=>submit(true)
+if(session){
+ showSession()
+ for(const time of [session.until,session.viewUntil,cfg.created+30*60*1000])
+    if(time>Date.now())setTimeout(showSession,time-Date.now()+20)
+ window.addEventListener('pageshow',showSession)
+ window.addEventListener('pagehide',event=>{
+   if(!event.persisted)fetch(location.pathname,{method:'POST',headers:{'Content-Type':'application/json'},
+     body:JSON.stringify({leave:true,view:session.view}),keepalive:true}).catch(()=>{})
+ })
+}
 paint()
 </script>
 </html>

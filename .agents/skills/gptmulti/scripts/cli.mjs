@@ -178,6 +178,8 @@ export async function observe(db,c,r,until,reader=new Reader(c,r)) {
   if (r.queue === 'not_started') return {...base,state:'failed',error:'QUEUE_NOT_STARTED'}
   for (;;) {
     const {proof,data,error} = await reader.poll()
+    if (r.op==='sidebar' && data && reader.trace?.q &&
+        (reader.trace.q.project!==c.project || reader.trace.q.only!==c.only)) fail('PROFILE_CHANGED',id)
     const expired = until && Date.now() >= until
     if (proof.relayDone || expired || !until) {
       let state = r.state

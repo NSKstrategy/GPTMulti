@@ -5,14 +5,32 @@ import { once } from 'node:events'
 import { randomUUID,randomBytes } from 'node:crypto'
 import { parseArgs } from 'node:util'
 import { spawnSync } from 'node:child_process'
-import { fail } from './local.mjs'
+import { DatabaseSync } from 'node:sqlite'
+import { fail,readConfig } from './local.mjs'
 import { uuid } from './protocol.mjs'
 import { selectable,register,selection,orca } from './sidebar.mjs'
 
 const root=path.resolve(import.meta.dirname,'../../../..')
 const age=30*60*1000
 const errorCode=e=>/^[A-Z_]+$/.test(e.code)?e.code:'PANEL_FAILED'
-function snapshot(profile,id){
+// Resolve only the checked profile's saved relay. Do not enqueue a new request
+// just to redisplay a result, and never store a second copy of the chat list.
+export function lastSidebar(workspace,profile){
+  if(typeof profile!=='string'||!/^[a-z][a-z0-9-]{0,39}$/.test(profile))fail('INVALID_REFERENCE')
+  const priv=path.join(workspace,'.gptmulti')
+  const c=readConfig(path.join(priv,profile+'.json'),profile)
+  const file=path.join(priv,'ledger.sqlite')
+  if(!fs.existsSync(file))fail('NO_SAVED_LIST')
+  const db=new DatabaseSync(file,{readOnly:true,timeout:1500})
+  try {
+    const row=db.prepare("SELECT id FROM requests WHERE relay=? AND op='sidebar' AND state='completed' "+
+      "ORDER BY created DESC,rowid DESC LIMIT 1").get(c.relay)
+    if(!row)fail('NO_SAVED_LIST')
+    return row.id
+  } finally {db.close()}
+}
+
+function snapshot(profile,id,allowPast=false){
   if (!uuid.test(id) || !/^[a-z][a-z0-9-]{0,39}$/.test(profile)) fail('INVALID_REFERENCE')
   const r=spawnSync(process.execPath,[path.join(import.meta.dirname,'cli.mjs'),'result','--profile',profile,'--id',id],
     {windowsHide:true,encoding:'utf8',maxBuffer:2*1024*1024,timeout:30000})
@@ -21,13 +39,13 @@ function snapshot(profile,id){
   if (r.status!==0 || result.op!=='sidebar' || result.state!=='completed' ||
       !result.proof?.relayDone || result.id!==id || result.profile!==profile ||
       !Array.isArray(result.untrustedData?.chats)) fail('VERIFIED_SIDEBAR_REQUIRED')
-  if (!Number.isSafeInteger(result.created) || Date.now()-result.created>age ||
+  if (!Number.isSafeInteger(result.created) || (!allowPast && Date.now()-result.created>=age) ||
       result.created>Date.now()) fail('REFRESH_LIST')
   return {id,created:result.created,rows:result.untrustedData.chats,more:!!result.untrustedData.nextCursor}
 }
 
-export function render(board,{lang,live=false,demo=false,running=false}={}) {
-  const data={lang,live,demo,running,id:board.id,created:board.created,more:board.more,rows:[]}
+export function render(board,{lang,live=false,demo=false,running=false,session}={}) {
+  const data={lang,live,demo,running,session,id:board.id,created:board.created,more:board.more,rows:[]}
   const groups=new Map()
   for(const [index,r] of board.rows.entries()){
     if(!groups.has(r.project))groups.set(r.project,groups.size+1)
@@ -42,12 +60,31 @@ export function render(board,{lang,live=false,demo=false,running=false}={}) {
   return page
 }
 
-// An inline visual has no host write bridge. For the interactive tab serve one
-// snapshot on loopback, accept exactly one same-origin selection, then close.
-export async function startPicker(html,apply,ttl=10*60*1000){
+// Only the interactive renderer keeps a read-only page available after the
+// single submission. Neither GET nor reload renews the write deadline.
+export async function startPicker(html,apply,ttl=10*60*1000,viewMs=age){
   const route='/'+randomBytes(24).toString('hex')
-  let finish,used=false
+  const reloadable=typeof html==='function'
+  const opened=Date.now(),until=opened+Math.max(0,Math.min(ttl,viewMs))
+  const session={until,viewUntil:opened+viewMs,state:'ready',count:0,view:0}
+  let finish,used=false,closed=false,timer,endTimer,leaveTimer
   const result=new Promise(resolve=>{finish=resolve})
+  function stop(){
+    if(closed)return
+    closed=true
+    clearTimeout(timer)
+    clearTimeout(leaveTimer)
+    clearTimeout(endTimer)
+    server.close()
+    if(!used)finish({ok:false,error:'PICKER_CLOSED'})
+  }
+  function expire(){
+    if(used)return
+    used=true
+    session.state='expired'
+    finish({ok:false,error:'PICKER_CLOSED'})
+    if(!reloadable)stop()
+  }
   const server=createServer(async(req,res)=>{
     const reply=(status,body,mime='application/json')=>{
       res.writeHead(status,{'Content-Type':mime+'; charset=utf-8','Cache-Control':'no-store',
@@ -55,8 +92,13 @@ export async function startPicker(html,apply,ttl=10*60*1000){
         'Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"})
       res.end(body)
     }
-    if (req.headers.host!==host || req.url!==route || used) return reply(404,'{}')
-    if (req.method==='GET') return reply(200,html,'text/html')
+    if (closed || req.headers.host!==host || req.url!==route) return reply(404,'{}')
+    if(Date.now()>=until)expire()
+    if (req.method==='GET') {
+      clearTimeout(leaveTimer)
+      session.view++
+      return reply(200,reloadable?html({...session}):html,'text/html')
+    }
     if (req.method!=='POST' || req.headers.origin!==origin ||
         req.headers['content-type']!=='application/json')return reply(403,'{}')
     let body
@@ -67,35 +109,38 @@ export async function startPicker(html,apply,ttl=10*60*1000){
         if(text.length>1024)return reply(413,'{}')
       }
       body=JSON.parse(text)
+      if(reloadable && body.leave===true && body.view===session.view){
+        // A tab refresh also sends pagehide. A following GET cancels shutdown.
+        clearTimeout(leaveTimer)
+        leaveTimer=setTimeout(stop,30000)
+        return reply(200,'{}')
+      }
       if (typeof body.cancel!=='boolean' || !Array.isArray(body.numbers) ||
           !body.numbers.every(Number.isSafeInteger))return reply(400,'{}')
     }catch {return reply(400,'{}')}
-    if(used)return reply(409,'{}')
+    if(Date.now()>=until)expire()
+    if(used||closed)return reply(409,JSON.stringify({ok:false,error:'PICKER_CLOSED'}))
     used=true
+    session.state='pending'
     clearTimeout(timer)
     let output
     try {
       output=body.cancel?{ok:true,cancelled:true}:{ok:true,confirmed:await apply(body.numbers)}
     }catch(e){output={ok:false,error:errorCode(e),confirmed:e.confirmed??[]}}
-    reply(output.ok?200:409,JSON.stringify({ok:output.ok,error:output.error,count:output.confirmed?.length}))
-    server.close()
+    session.state=!output.ok?'failure':output.cancelled?'cancelled':'done'
+    session.count=output.confirmed?.length??0
+    reply(output.ok?200:409,JSON.stringify({ok:output.ok,error:output.error,count:session.count}))
     finish(output)
+    if(!reloadable)stop()
   })
   server.requestTimeout=15000
   server.headersTimeout=10000
   server.listen(0,'127.0.0.1')
   await once(server,'listening')
   const host='127.0.0.1:'+server.address().port,origin='http://'+host
-  const cancel=()=>{
-    if(used)return
-    used=true
-    clearTimeout(timer)
-    server.close()
-    server.closeAllConnections()
-    finish({ok:false,error:'PICKER_CLOSED'})
-  }
-  const timer=setTimeout(cancel,ttl)
-  return {url:origin+route,result,cancel}
+  if(reloadable)endTimer=setTimeout(stop,viewMs)
+  timer=setTimeout(expire,Math.max(0,until-Date.now()))
+  return {url:origin+route,result,cancel:stop}
 }
 
 export function savePreview(html,sample,prefix='chats'){
@@ -118,12 +163,13 @@ function sample(){
 async function main(){
   if(fs.realpathSync.native(process.cwd())!==fs.realpathSync.native(root))fail('RUN_FROM_GPTMULTI_ROOT')
   const {values:v,tokens}=parseArgs({tokens:true,options:Object.fromEntries(
-    ['id','profile','add','lang','approved','inline','open','sample','running'].map(k=>[k,{type:
+    ['id','profile','add','lang','approved','inline','open','reopen','sample','running'].map(k=>[k,{type:
       ['id','profile','add','lang'].includes(k)?'string':'boolean'}]))})
-  if (tokens.length!==Object.keys(v).length || [v.inline,v.open,v.add!==undefined,v.sample].filter(Boolean).length!==1 ||
+  if (tokens.length!==Object.keys(v).length || [v.inline,v.open,v.reopen,v.add!==undefined,v.sample].filter(Boolean).length!==1 ||
       !!v.approved!==(v.add!==undefined) || (v.lang && !['ja','en','zh'].includes(v.lang)))fail('PANEL_USAGE')
   if (v.sample)return savePreview(render(sample(),{lang:v.lang,demo:true,running:v.running}),true)
-  const board=snapshot(v.profile,v.id)
+  if(v.reopen && v.id===undefined)v.id=lastSidebar(root,v.profile)
+  const board=snapshot(v.profile,v.id,v.reopen===true)
   const apply=numbers=>{
     selection(board.rows,numbers)
     const check=snapshot(v.profile,v.id)
@@ -134,14 +180,16 @@ async function main(){
     if(!/^[1-9]\d?(,[1-9]\d?)*$/.test(v.add))fail('INVALID_SELECTION')
     return {ok:true,confirmed:apply(v.add.split(',').map(Number))}
   }
-  const html=render(board,{lang:v.lang,live:v.open===true,running:v.running})
-  if(v.inline)return savePreview(html,false)
-  const picker=await startPicker(html,apply)
+  if(v.inline)return savePreview(render(board,{lang:v.lang,running:v.running}),false)
+  const remaining=board.created+age-Date.now()
+  const picker=await startPicker(session=>render(board,{lang:v.lang,live:true,running:v.running,session}),
+    apply,Math.min(10*60*1000,remaining))
   try{
     orca(['tab','create','--url',picker.url,'--focus'])
-    console.error('PICKER_OPEN')
-    return await picker.result
-  }finally{picker.cancel()}
+    console.error('PICKER_OPEN '+board.id)
+  }catch(e){picker.cancel();throw e}
+  if(remaining<=0)return {ok:true,readOnly:true,id:board.id}
+  return await picker.result
 }
 
 if (process.argv[1] && path.resolve(process.argv[1])===import.meta.filename) {

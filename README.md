@@ -27,6 +27,8 @@ Windows 11、Node.js 24、Orca の Codex Chat、Codex CLI、ChatGPT デスクト
 
 ### 左ペインに実行中の仕事を追加する
 
+Orcaの入力欄で `/` を押し、候補から `gptmulti` を選んで「一覧画面」と入力すると、チェック欄付きのHTMLが開きます。「一覧更新」で最新情報を取り直せます。[再表示と有効時間](.agents/skills/gptmulti/GUIDE.md#一覧画面の呼び出し)も参照してください。
+
 OrcaのChatで「GPTMultiで実行中の仕事を表示して、左ペインに追加したい」と伝えます。登録画面で対象チャットをチェックして「Orcaの左ペインに追加」を押します。専用のローカルGitプロジェクトに会話ごとの作業場所を作り、コメントと `ChatGPT.url` に元の会話へのリンクを設定します。Orcaのネイティブ会話への変換や本文の複製は行いません。[操作方法と保存先](.agents/skills/gptmulti/GUIDE.md#左ペインに追加)も確認してください。
 
 ### クリーンと復元

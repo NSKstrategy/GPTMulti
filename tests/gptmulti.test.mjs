@@ -11,7 +11,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { spawnSync } from 'node:child_process'
 import { files, findings, verifySkill } from '../tools/check-release.mjs'
 import { installPaths, request, submit, observe, setupStep } from '../.agents/skills/gptmulti/scripts/cli.mjs'
-import { render, startPicker } from '../.agents/skills/gptmulti/scripts/panel.mjs'
+import { render, startPicker, lastSidebar } from '../.agents/skills/gptmulti/scripts/panel.mjs'
 import { register, selection } from '../.agents/skills/gptmulti/scripts/sidebar.mjs'
 import { clean } from '../.agents/skills/gptmulti/scripts/clean.mjs'
 import { cleanView } from '../.agents/skills/gptmulti/scripts/clean-view.mjs'
@@ -593,6 +593,67 @@ test('cancelling the picker never applies a selection',async t=>{
     body:JSON.stringify({numbers:[],cancel:true})})
   assert.deepEqual(await picker.result,{ok:true,cancelled:true})
 })
+test('reloading the HTML after a submission shows its receipt and cannot register twice',async t=>{
+  const applied=[]
+  const picker=await startPicker(s=>JSON.stringify(s),n=>{applied.push(n);return n},5000,6000)
+  t.after(picker.cancel)
+  const view=async()=>await (await fetch(picker.url)).json()
+  const post=body=>fetch(picker.url,{method:'POST',headers:{origin:new URL(picker.url).origin,
+    'Content-Type':'application/json'},body:JSON.stringify(body)})
+  const first=await view()
+  await post({leave:true,view:first.view})
+  const next=await view()
+  assert.equal(first.until,next.until)
+  assert.equal(next.state,'ready')
+  const apply={numbers:[2],cancel:false}
+  assert.equal((await post(apply)).status,200)
+  assert.equal((await picker.result).ok,true)
+  const after=await view()
+  assert.equal(after.state,'done')
+  assert.equal(after.count,1)
+  assert.equal((await post(apply)).status,409)
+  assert.deepEqual(applied,[[2]])
+})
+
+test('expired and cancelled forms can reload in read-only mode',async t=>{
+  for(const cancelled of [false,true]){
+    const picker=await startPicker(s=>s.state,()=>assert.fail('unexpected write'),cancelled?5000:0,6000)
+    t.after(picker.cancel)
+    const post=cancel=>fetch(picker.url,{method:'POST',headers:{origin:new URL(picker.url).origin,
+      'Content-Type':'application/json'},body:JSON.stringify({numbers:cancel?[]:[1],cancel})})
+    if(cancelled)await post(true)
+    await picker.result
+    assert.equal(await (await fetch(picker.url)).text(),cancelled?'cancelled':'expired')
+    assert.equal((await post(false)).status,409)
+  }
+})
+
+test('reopen picks only a completed sidebar request from the same relay',t=>{
+  const root=temporaryRoot(t),priv=path.join(root,'.gptmulti')
+  fs.mkdirSync(priv)
+  const file=path.join(priv,'ledger.sqlite')
+  const cfg={...c,home:root,exe:path.join(root,'codex.exe'),timeout:120}
+  fs.writeFileSync(path.join(priv,'qa.json'),JSON.stringify(cfg))
+  assert.throws(()=>lastSidebar(root,'qa'),/NO_SAVED_LIST/)
+  assert(!fs.existsSync(file))
+  assert.throws(()=>lastSidebar(root,'../qa'),/INVALID_REFERENCE/)
+  const db=new Ledger(file)
+  function add(op,relay,state){
+    const id=randomUUID()
+    db.reserve({id,op,relay,digest:'dummy',offset:0,fingerprint:id})
+    db.update(id,state,{})
+    return id
+  }
+  let expected
+  try{
+    expected=add('sidebar',c.relay,'completed')
+    add('chats',c.relay,'completed')
+    add('sidebar',randomUUID(),'completed')
+    add('sidebar',c.relay,'failed')
+  }finally{db.close()}
+  assert.equal(lastSidebar(root,'qa'),expected)
+})
+
 test('local project and separate worktrees are idempotent with a mock Orca runtime',t=>{
   const root=temporaryRoot(t),rows=boardRows(),repos=[],worktrees=[]
   let writes=0
@@ -716,5 +777,14 @@ test('installed panel replays a verified listing, preserves numbering and refuse
   assert.deepEqual(data.rows.map(x=>[x.n,x.allowed]),[[1,true],[2,false]])
   assert.equal(panel('--add','1').error,'PANEL_USAGE')
   assert.equal(panel('--approved','--add','2').error,'PROJECT_REQUIRED')
+  assert.equal(lastSidebar(root,'catalog'),q.id)
+  assert.equal(panel('--reopen','--approved','--add','1').error,'PANEL_USAGE')
+  fs.writeFileSync(path.join(dir,'catalog.json'),JSON.stringify({...cfg,project:'none'}))
+  assert.equal(panel('--inline').error,'VERIFIED_SIDEBAR_REQUIRED')
+  fs.writeFileSync(path.join(dir,'catalog.json'),JSON.stringify(cfg))
+  const old=new DatabaseSync(path.join(dir,'ledger.sqlite'))
+  old.prepare('UPDATE requests SET created=? WHERE id=?').run(Date.now()-31*60*1000,q.id)
+  old.close()
+  assert.equal(panel('--approved','--add','1').error,'REFRESH_LIST')
   assert(!fs.existsSync(path.join(dir,'sidebar')))
 })
