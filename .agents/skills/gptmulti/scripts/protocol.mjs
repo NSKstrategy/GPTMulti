@@ -13,6 +13,14 @@ async function directory(q, call) {
     return { projects: projects.filter(p => p.projectKind === 'chatgpt')
       .map(p => ({ id: p.projectId, title: p.label })) }
   }
+  // Collect just the names needed for this page. Do not pass previews to the UI.
+  const sidebar = q.op === 'sidebar'
+  const labels = new Map()
+  if (sidebar) {
+    const { projects } = await call('list_projects', {})
+    for (const p of projects) if (p.projectKind === 'chatgpt' && typeof p.label === 'string')
+      labels.set(p.projectId,p.label)
+  }
   let cursor = q.cursor
   const hits = new Map()
   const seen = new Set()
@@ -28,6 +36,13 @@ async function directory(q, call) {
       if (q.only && t.id !== q.only) continue
       if (q.op === 'resolve' && t.title !== q.title) continue
       const row = { id: t.id, title: t.title, project: t.projectId ?? 'none', updatedAt: t.updatedAt }
+      if (sidebar) {
+        const status = typeof t.status === 'object' ? t.status?.type : t.status
+        row.state = ['active','idle','notLoaded'].includes(status) ? status : 'unknown'
+        row.unread = typeof t.isUnread === 'boolean' ? t.isUnread : null
+        row.projectTitle = labels.get(t.projectId) || null
+        if (hits.has(t.id)) throw Error('DUPLICATE_THREAD')
+      }
       if (q.chat) {
         if (t.id === q.chat) {
           if (!t.title || (q.title && q.title !== t.title)) throw Error('TITLE_CHANGED')
@@ -35,7 +50,7 @@ async function directory(q, call) {
         }
       } else hits.set(t.id, row)
     }
-    if (q.op === 'chats') return { chats: [...hits.values()], nextCursor }
+    if (q.op === 'chats' || sidebar) return { chats: [...hits.values()], nextCursor }
     if (nextCursor === null) {
       if (q.chat) throw Error('OUT_OF_SCOPE')
       const matches = [...hits.values()]

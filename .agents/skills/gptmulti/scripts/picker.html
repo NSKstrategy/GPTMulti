@@ -1,0 +1,219 @@
+<!doctype html>
+<html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GPTMulti</title>
+<style>
+:root{color-scheme:light dark;--bg:var(--background,light-dark(#fff,#191b20));--ink:var(--foreground,light-dark(#18202a,#eeeff4));--soft:var(--muted,light-dark(#f5f7fa,#23262c));--sub:light-dark(#586478,#b6c0cc);--line:var(--border,light-dark(#dee4ec,#393c43));--blue:light-dark(#155bc0,#8abaff);--green:light-dark(#087551,#7edeaf)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 var(--font-sans,system-ui),sans-serif;overflow-wrap:anywhere}
+header,footer,nav,.actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+header,footer{padding:12px 15px;border-block:1px solid var(--line)}
+header strong{font-size:16px}
+header small{margin-inline-start:auto}
+main{display:grid;grid-template-columns:25% minmax(0,1fr)}
+aside{background:var(--soft);padding:14px;border-inline-end:1px solid var(--line)}
+aside h3{font-size:13px;margin:16px 0 4px}
+aside ul{margin:0 0 0 6px;padding:0 0 0 10px;border-inline-start:1px solid var(--line);list-style:none}
+li{font-size:13px;margin-block:5px}
+nav{padding:10px;gap:5px}
+button,input{font:inherit;accent-color:var(--blue);cursor:pointer}
+button{padding:6px 10px;border-radius:7px;background:var(--bg);color:var(--ink);border:1px solid var(--line)}
+button[aria-pressed]{border-color:transparent;font-size:13px}
+button[aria-pressed=true],tr.chosen{background:color-mix(in srgb,var(--blue) 8%,var(--bg))}
+button[aria-pressed=true]{color:var(--blue);font-weight:600}
+button:disabled,input:disabled{opacity:.55;cursor:default}
+button:hover:enabled{border-color:var(--blue)}
+input{width:17px;height:17px;margin:0}
+table{table-layout:fixed;width:100%;border-spacing:0;border-collapse:collapse;text-align:start}
+th,td{font-weight:400;text-align:start;border-block:1px solid var(--line);padding:10px 7px}
+thead{font-size:12px;background:var(--soft);color:var(--sub)}
+th:first-child,td:first-child{text-align:center}
+td:first-child{padding:0}
+label{display:flex;justify-content:center;align-items:center;min-height:46px;cursor:pointer}
+td:nth-child(2){font-weight:550;font-size:13px}
+.rowtext{cursor:pointer}
+small,.reason,.num{color:var(--sub);font-size:12px}
+.reason{display:block;margin-top:3px;color:light-dark(#945209,#f3b779)}
+.num{margin-inline-end:6px;font-variant-numeric:tabular-nums}
+.badge{display:inline-flex;align-items:center;color:var(--sub);font-size:12px;gap:5px;margin:2px 0;max-width:100%}
+.badge::before,li::before{content:"";display:inline-block;width:8px;height:8px;flex:none;background:currentColor;border-radius:50%}
+li::before{margin-inline-end:7px;color:var(--dot,var(--sub))}
+.active{--dot:var(--green)}
+.unread{--dot:var(--blue)}
+.badge.active,.badge.unread{color:var(--dot);font-weight:600}
+footer{justify-content:space-between;border-top:none}
+#add{background:light-dark(#155bc0,#86b6ff);color:light-dark(#fff,#0d233e);border:none}
+#feedback{font-weight:550}
+#more,#empty,#note,#feedback{padding:5px 14px 9px;display:block}
+#more:empty,#empty:empty,#feedback:empty,[hidden]{display:none!important}
+#choice{min-width:0;max-width:100%;color:var(--ink);background:var(--soft);border:1px solid var(--line);border-radius:5px;padding:8px;font:inherit;resize:vertical;width:100%}
+@media(max-width:720px){main{display:block}aside{border-inline-end:none;padding:9px 12px}#tree{display:flex;gap:4px 20px;flex-wrap:wrap}#tree section{flex:1 1 140px}aside h3{margin-top:3px}nav{gap:1px;padding:6px}button[aria-pressed]{padding:6px}body,td:nth-child(2){font-size:13px}}
+@media(max-width:480px){th,td{padding:7px 4px}body,td:nth-child(2),.badge,.reason{font-size:12px}#tree section{flex-basis:118px}nav button[aria-pressed]{font-size:12px}}
+</style>
+<header><strong>GPTMulti</strong><span id="heading"></span><small id="stamp"></small></header>
+<main>
+<aside><strong id="preview"></strong><div id="tree" aria-live="polite"></div></aside>
+<section>
+<nav id="filters"></nav>
+<table>
+<colgroup><col style="width:15%"><col style="width:24%"><col><col style="width:21%"></colgroup>
+<thead><tr id="labels"></tr></thead><tbody id="list"></tbody>
+</table>
+<div id="empty"></div><small id="more"></small>
+</section>
+</main>
+<footer><strong id="count" aria-live="polite"></strong><div class="actions"><button id="close" hidden></button><button id="add" disabled></button></div>
+<textarea readonly id="choice" hidden></textarea></footer>
+<small id="note"></small><div role="status" id="feedback"></div>
+<script id="payload" type="application/json">__PAYLOAD__</script>
+<script>
+'use strict'
+const dictionaries={
+ ja:{
+   heading:'チャット一覧',preview:'左ペインのプレビュー',check:'表示',project:'プロジェクト',title:'チャットタイトル',status:'状態',
+   all:'すべて',active:'稼働中',unread:'未読',picked:'選択中',idle:'待機中',notLoaded:'未読込',unknown:'不明',
+   none:'未所属',missing:'所属未確認',noTitle:'無題',empty:'該当するチャットはありません',unavailable:'プロジェクト名またはチャット情報を確認できません。',
+   move:'左ペインに表示するには、ChatGPTでこのチャットをプロジェクトに追加してから、一覧を更新してください。',
+   note:'選んだ会話の参照先をOrcaの専用プロジェクトに登録します。元の会話には送信しません。チェックを外しても登録済みの項目は削除されません。',
+   inline:'選択結果をチャットに貼り付けて登録を依頼してください。',choice:'左ペイン登録用の選択番号',more:'次のページがあります。続きは「次のページ」と依頼してください。',
+   demo:'操作見本・登録なし',add:'Orcaの左ペインに追加',close:'中止',pending:'登録を照合中…',done:'登録を確認しました',failure:'結果を確認できません。再操作の前にOrcaの登録状況を確認してください。',cancelled:'中止しました',request:'GPTMulti 左ペインに追加'
+ },
+ en:{
+   heading:'Chats',preview:'Sidebar preview',check:'Show',project:'Project',title:'Chat title',status:'Status',
+   all:'All',active:'Running',unread:'Unread',picked:'Selected',idle:'Idle',notLoaded:'Not loaded',unknown:'Unknown',
+   none:'No project',missing:'Unverified',noTitle:'Untitled',empty:'No matching chats',unavailable:'Project name or chat details unavailable.',
+   move:'To show this chat in the sidebar, add it to a ChatGPT project and refresh the list.',
+   note:'Add references to dedicated Orca projects. No messages are sent. Clearing a checkbox does not remove existing entries.',
+   inline:'Paste the selection into chat to request registration.',choice:'Sidebar selection',more:'More results are available. Ask for the next page.',
+   demo:'Preview only',add:'Add to Orca sidebar',close:'Cancel',pending:'Verifying…',done:'Registration verified',failure:'Could not confirm registration. Check Orca before trying again.',cancelled:'Cancelled',request:'GPTMulti add to sidebar'
+ },
+ zh:{
+   heading:'聊天列表',preview:'侧边栏预览',check:'显示',project:'项目',title:'聊天标题',status:'状态',
+   all:'全部',active:'运行中',unread:'未读',picked:'已选择',idle:'空闲',notLoaded:'未加载',unknown:'未知',
+   none:'未加入项目',missing:'未确认',noTitle:'无标题',empty:'没有匹配的聊天',unavailable:'无法确认项目名称或聊天信息。',
+   move:'请先在 ChatGPT 中将此聊天添加到项目，然后刷新列表，即可在侧边栏显示。',
+   note:'将所选聊天的链接注册到 Orca 专用项目。不会发送消息。取消勾选不会删除已有项目。',
+   inline:'请将选择结果粘贴到聊天中以请求注册。',choice:'侧边栏选择',more:'还有更多结果，请请求下一页。',
+   demo:'仅预览',add:'添加到 Orca 侧边栏',close:'取消',pending:'正在验证…',done:'已确认注册',failure:'无法确认结果，请在重试前检查 Orca。',cancelled:'已取消',request:'GPTMulti 添加到侧边栏'
+ }
+}
+const el=id=>document.getElementById(id)
+const cfg=JSON.parse(el('payload').textContent)
+const lang=cfg.lang||navigator.language.split('-')[0]
+const tr=Object.hasOwn(dictionaries,lang)?dictionaries[lang]:dictionaries.en
+document.documentElement.lang=tr===dictionaries.en?'en':lang
+const put=(parent,tag,text,css='')=>{
+ const e=document.createElement(tag)
+ e.className=css
+ if(text!==undefined)e.textContent=text
+ parent.append(e)
+ return e
+}
+const selected=new Set()
+const filters=['all','active','unread','picked']
+let mode=cfg.running?'active':'all',locked=false
+const matches=(r,f)=>f==='all'||(f==='picked'?selected.has(r.n):f==='unread'?r.unread:r.state===f)
+const group=rows=>{
+ const groups=new Map()
+ for(const r of rows) {
+   if(!groups.has(r.group))groups.set(r.group,[])
+   groups.get(r.group).push(r)
+ }
+ return groups.values()
+}
+const projectName=r=>r.none?tr.none:r.projectTitle||tr.missing
+el('heading').textContent=tr.heading
+el('preview').textContent=tr.preview
+el('stamp').textContent=cfg.demo?tr.demo:new Date(cfg.created).toLocaleString(document.documentElement.lang)
+el('more').textContent=cfg.more?tr.more:''
+el('note').textContent=cfg.demo?tr.demo:cfg.live?tr.note:tr.inline
+el('choice').setAttribute('aria-label',tr.choice)
+el('close').hidden=el('add').hidden=!cfg.live
+el('close').textContent=tr.close
+el('add').textContent=tr.add
+for(const k of ['check','project','title','status'])put(el('labels'),'th',tr[k]).scope='col'
+const buttons=filters.map(f=>{
+ const b=put(el('filters'),'button')
+ b.onclick=()=>{mode=f;paint()}
+ return b
+})
+function summary(){
+ const tree=el('tree')
+ tree.replaceChildren()
+ const picked=cfg.rows.filter(x=>selected.has(x.n))
+ for(const items of group(picked)){
+   const block=put(tree,'section')
+   put(block,'h3',projectName(items[0]))
+   const ul=put(block,'ul')
+   for(const r of items)put(ul,'li',r.title,r.unread?'unread':r.state)
+ }
+ buttons.forEach((button,i)=>{
+   const k=filters[i]
+   button.textContent=tr[k]+' '+cfg.rows.filter(r=>matches(r,k)).length
+   button.setAttribute('aria-pressed',String(k===mode))
+ })
+ el('count').textContent=tr.picked+' '+picked.length
+ el('choice').hidden=cfg.live||cfg.demo||!picked.length
+ el('choice').value=tr.request+' '+cfg.id+' / '+picked.map(r=>r.n).join(',')
+ el('add').disabled=locked||!picked.length
+}
+function paint(){
+ const list=el('list')
+ list.replaceChildren()
+ for(const items of group(cfg.rows.filter(r=>matches(r,mode)))){
+   for(const r of items){
+     const row=put(list,'tr'),label=put(put(row,'td'),'label'),box=put(label,'input')
+     box.type='checkbox'
+     box.setAttribute('aria-label',tr.check+' '+r.n+' '+projectName(r)+' '+(r.title||tr.noTitle))
+     box.checked=selected.has(r.n)
+     box.disabled=locked||!r.allowed
+     row.classList.toggle('chosen',box.checked)
+     const project=put(row,'td',projectName(r))
+     const name=put(row,'td')
+     put(name,'span',r.n,'num')
+     put(name,'span',r.title||tr.noTitle)
+     const status=put(row,'td')
+     put(status,'div',tr[r.state]||tr.unknown,'badge '+r.state)
+     if(r.unread){put(status,'br');put(status,'div',tr.unread,'badge unread')}
+     if(!r.allowed){
+       const reason=put(name,'span',r.none?tr.move:tr.unavailable,'reason')
+       reason.id='reason-'+r.n
+       box.setAttribute('aria-describedby',reason.id)
+     }else{
+       for(const cell of [project,name,status]){
+         cell.className='rowtext'
+         cell.onclick=()=>box.click()
+       }
+     }
+     box.onchange=()=>{
+       if(box.checked)selected.add(r.n)
+       else selected.delete(r.n)
+       row.classList.toggle('chosen',box.checked)
+       if(mode==='picked')paint()
+       else summary()
+     }
+   }
+ }
+ el('empty').textContent=list.childElementCount?'':tr.empty
+ summary()
+}
+async function submit(cancel){
+ if(locked||!cfg.live||(!cancel&&!selected.size))return
+ locked=true
+ el('close').disabled=true
+ el('feedback').textContent=tr.pending
+ paint()
+ try{
+   const numbers=cancel?[]:cfg.rows.filter(row=>selected.has(row.n)).map(row=>row.n)
+   const r=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cancel,numbers})})
+   const data=await r.json()
+   el('feedback').textContent=data.ok?(cancel?tr.cancelled:tr.done+' · '+data.count):tr.failure+' '+data.error
+ }catch{el('feedback').textContent=tr.failure}
+}
+el('choice').onclick=()=>el('choice').select()
+el('add').onclick=()=>submit(false)
+el('close').onclick=()=>submit(true)
+paint()
+</script>
+</html>

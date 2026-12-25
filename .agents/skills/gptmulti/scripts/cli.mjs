@@ -5,15 +5,16 @@ import { parseArgs } from 'node:util'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { hash, instruction, projectId, uuid } from './protocol.mjs'
-import { Ledger, Reader, enqueue, fail, snapshot, recentRelays } from './local.mjs'
+import { Ledger, Reader, enqueue, fail, snapshot, recentRelays, readConfig, locked } from './local.mjs'
 
 const root = path.resolve(import.meta.dirname,'../../../..')
 const priv = path.join(root,'.gptmulti')
-const operations = ['projects','chats','resolve','read','send']
+const lock = path.join(priv,'maintenance.lock')
+const operations = ['projects','chats','sidebar','resolve','read','send']
 const keys = {
   setup:'relay project only timeout', relays:'home',
   init:'relay project only exe home timeout', status:'', history:'',
-  projects:'', chats:'cursor', resolve:'title', read:'chat title turns',
+  projects:'', chats:'cursor', sidebar:'cursor', resolve:'title', read:'chat title turns',
   send:'chat title text stdin approved repeat-of', result:'id', wait:'id timeout',
   review:'id checked'
 }
@@ -108,10 +109,14 @@ export function setupStep(profile,v,profiles) {
 
 function configure(profile,v,configPath) {
   const fields = setupFields(profile,v)
-  const {relay,project,only} = fields
   const c = {...fields,...installPaths(v)}
   const status = snapshot(c)
   fs.mkdirSync(priv,{recursive:true,mode:0o700})
+  return locked(lock,()=>saveProfile(c,status,configPath))
+}
+
+function saveProfile(c,status,configPath) {
+  const {profile,relay,project,only}=c
   for (const name of fs.readdirSync(priv).filter(n=>n.endsWith('.json'))) {
     const existing = JSON.parse(fs.readFileSync(path.join(priv,name),'utf8'))
     if (existing.relay === relay) fail('RELAY_ALREADY_BOUND')
@@ -125,7 +130,7 @@ function configure(profile,v,configPath) {
 
 export function request(c,op,v,id,timeout) {
   const q = {id,op,project:c.project,only:c.only}
-  if (op === 'chats' && v.cursor !== undefined) q.cursor = checked(v.cursor,/^[a-zA-Z0-9_=+./:-]{1,4096}$/)
+  if (['chats','sidebar'].includes(op) && v.cursor !== undefined) q.cursor = checked(v.cursor,/^[a-zA-Z0-9_=+./:-]{1,4096}$/)
   if (op === 'resolve' || v.title !== undefined) q.title = checked(v.title,/^[^\0\r\n]{1,500}$/)
   if (op === 'read' || op === 'send') {
     if (c.project === 'all') fail('DIRECTORY_ONLY')
@@ -169,6 +174,7 @@ export function submit(db,c,q,v,inspect=snapshot,queue=enqueue) {
 export async function observe(db,c,r,until,reader=new Reader(c,r)) {
   const id = r.id
   const base = {id,profile:c.profile,op:r.op,queue:r.queue}
+  if (r.op === 'sidebar') base.created = r.created
   if (r.queue === 'not_started') return {...base,state:'failed',error:'QUEUE_NOT_STARTED'}
   for (;;) {
     const {proof,data,error} = await reader.poll()
@@ -188,9 +194,14 @@ export async function observe(db,c,r,until,reader=new Reader(c,r)) {
 async function main() {
   let db, id
   try {
-    const {op,v,profile} = parse(process.argv.slice(2))
     if (fs.realpathSync.native(process.cwd()).toLowerCase() !== fs.realpathSync.native(root).toLowerCase())
       fail('RUN_FROM_GPTMULTI_ROOT')
+    // Maintenance also works before setup and must not open a writable ledger.
+    if(process.argv[2]==='clean') {
+      const {cleanCommand}=await import('./clean.mjs')
+      return cleanCommand(root,process.argv.slice(3))
+    }
+    const {op,v,profile} = parse(process.argv.slice(2))
     if (op === 'setup') {
       const profiles = fs.existsSync(priv) ? fs.readdirSync(priv)
         .filter(n=>/^[a-z][a-z0-9-]{0,39}\.json$/.test(n)).map(n=>n.slice(0,-5)).sort() : []
@@ -204,13 +215,7 @@ async function main() {
     const file = path.join(priv,profile+'.json')
     if (op === 'init') return configure(profile,v,file)
     if (!fs.existsSync(file)) fail('PROFILE_NOT_FOUND')
-    const c = JSON.parse(fs.readFileSync(file,'utf8'))
-    if (c.profile !== profile || !uuid.test(c.relay) ||
-        (c.only !== undefined && (!uuid.test(c.only) || c.project === 'all')) ||
-        typeof c.home !== 'string' || !path.isAbsolute(c.home) ||
-        typeof c.exe !== 'string' || !path.isAbsolute(c.exe) || path.basename(c.exe).toLowerCase() !== 'codex.exe' ||
-        (!projectId.test(c.project) && !['all','none'].includes(c.project)) ||
-        (profile==='test' && !uuid.test(c.only))) fail('BAD_CONFIG')
+    const c = readConfig(file,profile)
     db = new Ledger(path.join(priv,'ledger.sqlite'))
     if (op === 'history') return {profile,requests:db.history(c.relay)}
     if (op === 'status') {
@@ -224,7 +229,10 @@ async function main() {
     const until = Date.now()+1000*timeout
     if (operations.includes(op)) {
       const q = request(c,op,v,id,timeout)
-      const r = submit(db,c,q,v)
+      const r = locked(lock,()=>{
+        if (JSON.stringify(readConfig(file,profile))!==JSON.stringify(c)) fail('PROFILE_CHANGED')
+        return submit(db,c,q,v)
+      })
       if (r.queue !== 'accepted' || v['no-wait'])
         return {id,op,profile,state:r.state,queue:r.queue}
       console.error(JSON.stringify({id,op,profile,queue:r.queue,state:r.state}))
@@ -261,7 +269,7 @@ async function main() {
       RELAY_ALREADY_BOUND: 'この中継は既にこの作業場所の設定に登録されています。既存設定を確認してください。',
       NEED_PROJECT: '会話を指定する場合は、未所属または所属先のプロジェクトを指定してください。',
       TEST_TARGET_REQUIRED: 'test には --only で検証チャットのUUIDを指定してください。',
-      USAGE: 'GUIDE.md を参照してください。初回設定の確認は setup、状態確認は status です。'
+      USAGE: '初回設定は setup、状態確認は status、クリーン対象の確認は clean です。詳しくは GUIDE.md を参照してください。'
     }
     return {error:code,id:e.requestId??id,stage,hint:hints[code]}
   } finally { db?.close() }

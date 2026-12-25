@@ -11,6 +11,10 @@ import { DatabaseSync } from 'node:sqlite'
 import { spawnSync } from 'node:child_process'
 import { files, findings, verifySkill } from '../tools/check-release.mjs'
 import { installPaths, request, submit, observe, setupStep } from '../.agents/skills/gptmulti/scripts/cli.mjs'
+import { render, startPicker } from '../.agents/skills/gptmulti/scripts/panel.mjs'
+import { register, selection } from '../.agents/skills/gptmulti/scripts/sidebar.mjs'
+import { clean } from '../.agents/skills/gptmulti/scripts/clean.mjs'
+import { cleanView } from '../.agents/skills/gptmulti/scripts/clean-view.mjs'
 
 const c = {profile:'qa',relay:randomUUID(),project:'g-p-'+'b'.repeat(32)}
 const chat = randomUUID(), title='GPTMulti Test Chat', message='確認\n「質問」" $() &\n試験'
@@ -295,6 +299,8 @@ test('clean distribution supports setup and status with synthetic Codex stores',
       {cwd:root,encoding:'utf8',windowsHide:true,env:{...process.env,CODEX_HOME:home}})
     return JSON.parse(result.stdout)
   }
+  assert.equal(cli('clean').permanentDeletes,0)
+  assert(!fs.existsSync(path.join(root,'.gptmulti')))
   assert.equal(cli('status').error,'PROFILE_NOT_FOUND')
   const args=['init','--home',home,'--exe',exe,'--relay',c.relay,'--project','none']
   assert.equal(cli(...args).error,'TEST_TARGET_REQUIRED')
@@ -308,6 +314,119 @@ test('clean distribution supports setup and status with synthetic Codex stores',
   assert.equal(status.timeout,120)
   assert.equal(status.active,null)
   assert.deepEqual(cli('history').requests,[])
+  const priv=path.join(root,'.gptmulti'),file=path.join(priv,'test.json')
+  const original=fs.readFileSync(file,'utf8')
+  const cleanup=(...args)=>JSON.parse(spawnSync(process.execPath,
+    ['.agents/skills/gptmulti/scripts/clean.mjs',...args],{cwd:root,encoding:'utf8',windowsHide:true}).stdout)
+  const reset=['reset','--profile','test']
+  const approve=plan=>['--approved','--confirm',plan.confirm]
+  const other=path.join(priv,'other.json')
+  const alternate=JSON.stringify({...JSON.parse(original),profile:'other',relay:randomUUID()})
+  fs.writeFileSync(other,alternate)
+  const before=fs.readdirSync(priv)
+  assert.equal(cleanup().profiles.length,2)
+  const scratch=temporaryRoot(t)
+  const preview=(...args)=>JSON.parse(spawnSync(process.execPath,
+    ['.agents/skills/gptmulti/scripts/cli.mjs','clean',...args,'--inline','--lang','ja'],
+    {cwd:root,encoding:'utf8',windowsHide:true,env:{...process.env,ORCA_CHAT_SCRATCH_DIR:scratch}}).stdout)
+  const view=p=>{
+    const name=/^::orca-visual\{file="(clean-[a-f0-9-]+\.html)"\}$/.exec(p.visual)[1]
+    return fs.readFileSync(path.join(scratch,name),'utf8')
+  }
+  const inventory=view(preview('list'))
+  assert(inventory.includes('現在の設定')&&inventory.includes('other.json'))
+  const plan=preview(...reset)
+  const html=view(plan)
+  assert(html.includes('設定を退避')&&html.includes('完全削除 0 件'))
+  assert(!html.includes(plan.confirm)&&!html.includes(c.relay))
+  assert.equal(preview(...reset,...approve(plan)).error,'PREVIEW_ONLY')
+  assert.equal(fs.readdirSync(scratch).length,2)
+  assert.equal(plan.preview,true)
+  assert.equal(plan.permanentDeletes,0)
+  assert.equal(plan.source,fs.realpathSync.native(file))
+  assert.deepEqual(fs.readdirSync(priv),before)
+  assert.equal(cleanup(...reset,'--approved').error,'PREVIEW_REQUIRED')
+  assert.equal(cleanup(...reset,'--confirm',plan.confirm).error,'PREVIEW_REQUIRED')
+  assert.equal(cleanup(...reset,'--approved','--confirm','1000000000000-'+hash('x')).error,'PREVIEW_EXPIRED')
+  fs.writeFileSync(file,original+' ')
+  assert.equal(cleanup(...reset,...approve(plan)).error,'PREVIEW_CHANGED')
+  fs.writeFileSync(file,original)
+  const busy=new DatabaseSync(path.join(home,'queue_1.sqlite'))
+  busy.prepare('INSERT INTO queued_items VALUES (?)').run(c.relay)
+  assert.throws(()=>clean(root,[...reset,...approve(plan)]),/RELAY_BUSY_OR_UNKNOWN/)
+  busy.prepare('DELETE FROM queued_items WHERE thread_id=?').run(c.relay)
+  busy.close()
+  const ledger=new Ledger(path.join(priv,'ledger.sqlite'))
+  const id=randomUUID()
+  ledger.reserve({id,relay:c.relay,op:'read',offset:0,digest:'x',fingerprint:'x'})
+  ledger.update(id,'uncertain',{})
+  assert.throws(()=>clean(root,[...reset,...approve(plan)]),/PENDING_REQUEST/)
+  ledger.update(id,'completed',{})
+  ledger.close()
+  assert.equal(fs.readFileSync(file,'utf8'),original)
+  assert.equal(cli('clean',...reset,...approve(plan)).verified,true)
+  assert(!fs.existsSync(file))
+  assert.equal(cli('setup','--profile','test').step,'relay')
+  assert.equal(fs.readFileSync(plan.destination,'utf8'),original)
+  assert.equal(cleanup().backups[0].target,plan.backup)
+  const restore=['restore','--profile','test','--target',plan.backup]
+  fs.writeFileSync(other,JSON.stringify({...JSON.parse(original),profile:'other'}))
+  assert.throws(()=>clean(root,restore),/RELAY_ALREADY_BOUND/)
+  fs.writeFileSync(other,alternate)
+  const undo=clean(root,restore)
+  fs.writeFileSync(plan.destination,original+' ')
+  assert.throws(()=>clean(root,[...restore,...approve(undo)]),/BACKUP_CHANGED/)
+  fs.writeFileSync(plan.destination,original)
+  assert.equal(cli('clean',...restore,...approve(undo)).verified,true)
+  assert.equal(cleanup(...restore,...approve(undo)).error,'PROFILE_EXISTS')
+  assert.equal(fs.readFileSync(file,'utf8'),original)
+  assert.equal(fs.readFileSync(other,'utf8'),alternate)
+  assert.equal(fs.readFileSync(plan.destination,'utf8'),original)
+  assert.equal(cli('history').requests[0].id,id)
+})
+
+test('cleanup preview renders text only in three languages and omits approval data',()=>{
+  const p={preview:true,permanentDeletes:0,action:'hide',undo:'show',workspace:'Demo',profile:'demo',
+    confirm:randomUUID(),expires:Date.now()+20000,project:{name:'Project',path:'Folder',
+      workspaces:[{name:'</li><script>throw 1</script>'},{name:'Planning'}]}}
+  for(const [lang,title] of [['ja','プロジェクトを非表示'],['en','Hide project'],['zh','隐藏项目']]){
+    const html=cleanView(p,lang)
+    assert(html.includes(title)&&html.includes('Planning'))
+    assert(html.includes('&lt;script&gt;')&&!html.includes(p.confirm))
+    assert.doesNotMatch(html,/<(?:script|form|button|iframe|a)\b/i)
+    assert.match(html,/default-src 'none'/)
+  }
+  assert.throws(()=>cleanView({...p,preview:false}),/PREVIEW_ONLY/)
+  assert.throws(()=>cleanView({...p,permanentDeletes:1}),/PREVIEW_ONLY/)
+})
+
+test('cleanup rejects bulk actions, missing scopes, path input and foreign locks',t=>{
+  const root=temporaryRoot(t)
+  const call=(...args)=>clean(root,args,()=>assert.fail('unexpected runtime'))
+  assert.equal(call().preview,true)
+  assert(!fs.existsSync(path.join(root,'.gptmulti')))
+  assert.throws(()=>call('purge'),/INVALID_ACTION/)
+  assert.throws(()=>call('reset'),/BAD_PROFILE/)
+  assert.throws(()=>call('reset','--profile','..'),/BAD_PROFILE/)
+  assert.throws(()=>call('reset','--profile','demo','--profile','demo'),/REPEATED_ARGUMENT/)
+  assert.throws(()=>call('reset','--profile','demo','--all'),/INVALID_ARGUMENTS/)
+  assert.throws(()=>call('hide','--profile','demo','--target','../work'),/INVALID_TARGET/)
+  const priv=path.join(root,'.gptmulti'),lock=path.join(priv,'maintenance.lock')
+  fs.mkdirSync(priv)
+  fs.writeFileSync(lock,'another operation')
+  assert.throws(()=>call('reset','--profile','demo'),/MAINTENANCE_LOCKED/)
+  assert.equal(fs.readFileSync(lock,'utf8'),'another operation')
+})
+
+test('cleanup will not traverse a redirected private directory',t=>{
+  const root=temporaryRoot(t),other=temporaryRoot(t)
+  try {fs.symlinkSync(other,path.join(root,'.gptmulti'),process.platform==='win32'?'junction':'dir')}
+  catch(e) {
+    if(e.code==='EPERM')return t.skip('This sandbox denies creating test junctions')
+    throw e
+  }
+  assert.throws(()=>clean(root,['reset','--profile','demo']),/UNSAFE_DIRECTORY/)
+  assert.deepEqual(fs.readdirSync(other),[])
 })
 
 test('arbitrary Unicode titles work without changing the configured scope',async()=>{
@@ -334,7 +453,7 @@ test('workspace install contains the guide, license and runtime without reposito
   const prefix = '.agents/skills/gptmulti/'
   const dir = path.join(root,prefix)
   const bundle = files.filter(file=>file.startsWith(prefix))
-  assert.equal(bundle.length,6)
+  assert.equal(bundle.length,11)
   for (const file of bundle) {
     const out = path.join(root,file)
     fs.mkdirSync(path.dirname(out),{recursive:true})
@@ -404,4 +523,198 @@ test('setup respects existing profiles and keeps the default limited to one chat
   assert.equal(setupStep('qa',{profile:'qa'},profiles).step,'configured')
   assert.equal(setupStep('test',{relay:c.relay,project:'all'},[]).step,'chat')
   assert.equal(setupStep('catalog',{profile:'catalog',relay:c.relay,project:'all'},[]).step,'confirm')
+})
+
+const boardRows=()=>[
+  {id:randomUUID(),title:'同名',project:c.project,projectTitle:'試験 A',state:'active',unread:true},
+  {id:randomUUID(),title:'同名',project:c.project,projectTitle:'試験 A',state:'idle',unread:false},
+  {id:randomUUID(),title:'単独',project:'none',projectTitle:null,state:'unknown',unread:true}
+]
+test('sidebar only lists ChatGPT metadata with independent status and unread flags',async()=>{
+  const query=request({...c,project:'all'},'sidebar',{cursor:'offset'},randomUUID())
+  const reports=[{projects:[{projectId:c.project,projectKind:'chatgpt',label:'試験 A'}]},
+    {threads:[{...row,status:'active',isUnread:true},{...row,id:randomUUID(),projectId:null}],nextCursor:'more'}]
+  const {calls,data}=await simulate(query,reports)
+  assert.deepEqual(calls.map(x=>x.tool),['list_projects','list_threads'])
+  assert.equal(calls[1].arguments.cursor,'offset')
+  assert.equal(data.nextCursor,'more')
+  assert.equal(data.chats[0].projectTitle,'試験 A')
+  assert.equal(data.chats[0].state,'active')
+  assert.equal(data.chats[0].unread,true)
+  assert.equal(data.chats[1].project,'none')
+  assert(!JSON.stringify(data).includes('summary'))
+  const scoped=await simulate({...query,project:c.project,only:row.id},reports)
+  assert.equal(scoped.data.chats.length,1)
+  assert.equal(scoped.calls[1].arguments.projectId,c.project)
+  const sendInjected=await simulate(query,reports,x=>{x[1].tool='send_message_to_thread'})
+  assert(!sendInjected.data)
+})
+test('projectless or ambiguous selection refuses the entire batch before any write',t=>{
+  const rows=boardRows(),root=temporaryRoot(t)
+  for(const list of [[1,3],[0],[4],[1,1],[],['2'],[1.2]]) {
+    assert.throws(()=>register(root,'demo',rows,list,()=>assert.fail('no Orca call')),
+      /INVALID_SELECTION|PROJECT_REQUIRED/)
+  }
+  assert.deepEqual(fs.readdirSync(root),[])
+  assert.throws(()=>selection([{...rows[0],projectTitle:null}],[1]),/INCOMPLETE_CHAT/)
+  assert.throws(()=>selection([{...rows[0],id:'bad'}],[1]),/INCOMPLETE_CHAT/)
+})
+test('picker treats title markup and replacement syntax as data and hides service identifiers',()=>{
+  const rows=boardRows()
+  rows[0].title='</script><script>throw 42</script>$&'
+  const page=render({id:randomUUID(),created:Date.now(),rows},{lang:'ja'})
+  assert(!page.includes('<script>throw'))
+  assert(!page.includes(rows[0].id))
+  assert(!page.includes(c.project))
+  const payload=JSON.parse(page.split('id="payload" type="application/json">')[1].split('</script>')[0])
+  assert.equal(payload.rows[0].title,rows[0].title)
+  assert.equal(payload.rows[2].allowed,false)
+  assert.equal(payload.rows[2].none,true)
+  assert.equal(payload.live,false)
+})
+test('loopback rejects cross-origin updates and handles one explicit local selection',async t=>{
+  const events=[]
+  const picker=await startPicker('local',n=>{events.push(n);return n},3000)
+  t.after(picker.cancel)
+  assert.equal(await (await fetch(picker.url)).text(),'local')
+  const sendPick=origin=>fetch(picker.url,{method:'POST',headers:{origin,'Content-Type':'application/json'},
+    body:JSON.stringify({numbers:[1,2],cancel:false})})
+  assert.equal((await sendPick('null')).status,403)
+  assert.deepEqual(events,[])
+  const accepted=await sendPick(new URL(picker.url).origin)
+  assert.equal((await accepted.json()).count,2)
+  assert.equal((await picker.result).ok,true)
+  assert.deepEqual(events,[[1,2]])
+})
+test('cancelling the picker never applies a selection',async t=>{
+  const picker=await startPicker('test',()=>assert.fail('unexpected write'),3000)
+  t.after(picker.cancel)
+  await fetch(picker.url,{method:'POST',headers:{origin:new URL(picker.url).origin,'Content-Type':'application/json'},
+    body:JSON.stringify({numbers:[],cancel:true})})
+  assert.deepEqual(await picker.result,{ok:true,cancelled:true})
+})
+test('local project and separate worktrees are idempotent with a mock Orca runtime',t=>{
+  const root=temporaryRoot(t),rows=boardRows(),repos=[],worktrees=[]
+  let writes=0
+  function mock(args){
+    const action=args.slice(0,2).join(' ')
+    const get=key=>args[args.indexOf(key)+1]
+    if(action==='repo list')return {repos}
+    if(action==='repo hide'||action==='repo unhide'){
+      assert.deepEqual(args.slice(2),['--repo','id:example'])
+      repos[0].hiddenAt=action==='repo hide'?Date.now():null
+      writes++
+      return {}
+    }
+    if(action==='repo add'){
+      const dir=get('--path')
+      repos.push({path:dir,kind:'git',displayName:path.basename(dir),id:'example'})
+      writes++
+      return {}
+    }
+    if(action==='repo set'){
+      repos[0].externalWorktreeVisibility='show'
+      writes++
+      return {}
+    }
+    if(action==='worktree list'){
+      const base=path.dirname(repos[0].path)
+      for(const name of fs.readdirSync(base)){
+        const dir=path.join(base,name)
+        if(!fs.existsSync(path.join(dir,'.git'))||worktrees.some(w=>w.path===dir))continue
+        worktrees.push({id:'example::'+dir,repoId:'example',hostId:'local',path:dir})
+      }
+      return {worktrees,truncated:false}
+    }
+    if(action==='worktree set'){
+      const w=worktrees.find(w=>'id:'+w.id===get('--worktree'))
+      w.displayName=get('--display-name')
+      w.comment=get('--comment')
+      writes++
+      return {}
+    }
+    assert.fail('unexpected operation')
+  }
+  assert.equal(register(root,'demo',rows,[1],mock).length,1)
+  const result=register(root,'demo',rows,[2,1],mock)
+  assert.deepEqual(result.map(t=>t.chat),rows.slice(0,2).map(t=>t.id))
+  assert.equal(repos.length,1)
+  assert.equal(worktrees.length,2)
+  assert.notEqual(result[0].workspace,result[1].workspace)
+  const prev=writes
+  assert.deepEqual(register(root,'demo',rows,[2,1],mock),result)
+  assert.equal(prev,writes)
+  for(const w of worktrees)assert(fs.readFileSync(path.join(w.path,'ChatGPT.url'),'utf8').includes(w.comment))
+  const note=path.join(worktrees[0].path,'personal.txt')
+  fs.writeFileSync(note,'keep')
+  const inventory=clean(root,[],mock)
+  assert.equal(inventory.projects.length,1)
+  const target=['--profile','demo','--target',inventory.projects[0].target]
+  const toggle=(action,plan)=>clean(root,[action,...target,...(plan?['--approved','--confirm',plan.confirm]:[])],mock)
+  const hide=toggle('hide')
+  assert.equal(hide.affected,2)
+  assert.equal(hide.stopsJobs,false)
+  assert.equal(writes,prev)
+  const oldName=worktrees[0].displayName
+  worktrees[0].displayName='changed'
+  assert.throws(()=>toggle('hide',hide),/PREVIEW_CHANGED/)
+  worktrees[0].displayName=oldName
+  worktrees.push({...worktrees[0],id:'foreign',path:root})
+  assert.throws(()=>toggle('hide',hide),/UNMANAGED_WORKSPACE/)
+  worktrees.pop()
+  assert.equal(writes,prev)
+  assert.equal(toggle('hide',hide).project.hidden,true)
+  assert.throws(()=>toggle('hide',hide),/ALREADY_IN_REQUESTED_STATE/)
+  assert.equal(toggle('show',toggle('show')).project.hidden,false)
+  assert.equal(writes,prev+2)
+  assert.equal(fs.readFileSync(note,'utf8'),'keep')
+  worktrees[0].comment='edited'
+  assert.throws(()=>toggle('hide'),/UNMANAGED_WORKSPACE/)
+  assert.throws(()=>register(root,'demo',rows,[1,2],mock),/SIDEBAR_CONFLICT/)
+})
+
+test('installed panel replays a verified listing, preserves numbering and refuses unassigned work',async t=>{
+  const root=temporaryRoot(t),home=path.join(root,'home'),scratch=path.join(root,'scratch')
+  const prefix='.agents/skills/gptmulti/'
+  for(const f of files.filter(x=>x.startsWith(prefix))){
+    const target=path.join(root,f)
+    fs.mkdirSync(path.dirname(target),{recursive:true})
+    fs.copyFileSync(path.join(import.meta.dirname,'..',f),target)
+  }
+  const dir=path.join(root,'.gptmulti')
+  fs.mkdirSync(dir)
+  fs.mkdirSync(scratch)
+  fs.mkdirSync(path.join(home,'sessions'),{recursive:true})
+  const cfg={...c,profile:'catalog',project:'all',home,exe:path.join(root,'codex.exe'),timeout:120}
+  fs.writeFileSync(path.join(dir,'catalog.json'),JSON.stringify(cfg))
+  const q=request(cfg,'sidebar',{},randomUUID())
+  const {calls}=await simulate(q,[{projects:[{projectId:c.project,label:'Demo',projectKind:'chatgpt'}]},
+    {threads:[{...row,status:'active'},{...row,id:randomUUID(),projectId:null}],nextCursor:null}])
+  const log=path.join(home,'sessions','log-'+c.relay+'.jsonl')
+  const state=new DatabaseSync(path.join(home,'state_5.sqlite'))
+  state.exec('CREATE TABLE threads(id TEXT,rollout_path TEXT,originator TEXT,archived INTEGER)')
+  state.prepare('INSERT INTO threads VALUES(?,?,?,0)').run(c.relay,log,'Codex Desktop')
+  state.close()
+  const turn_id=randomUUID(),msg=instruction(q)
+  const event=(type,item)=>JSON.stringify({type:'event_msg',payload:{
+    type,item,thread_id:c.relay,turn_id,turn_attribution:{turn_trigger:'queue'}}})
+  fs.writeFileSync(log,[event('task_started'),event('item_completed',{type:'UserMessage',content:[{text:msg}]}),
+    ...calls.map(call=>event('item_completed',call)),event('task_complete')].join('\n')+'\n')
+  const db=new Ledger(path.join(dir,'ledger.sqlite'))
+  db.reserve({id:q.id,op:q.op,relay:c.relay,digest:hash(msg),offset:0,fingerprint:'synthetic'})
+  db.queued(q.id,'accepted')
+  db.close()
+  const panel=(...args)=>{
+    const result=spawnSync(process.execPath,[prefix+'scripts/panel.mjs','--profile','catalog','--id',q.id,...args],
+      {cwd:root,encoding:'utf8',windowsHide:true,env:{...process.env,ORCA_CHAT_SCRATCH_DIR:scratch}})
+    return JSON.parse(result.stdout)
+  }
+  assert.match(panel('--inline','--running','--lang','ja').visual,/^::orca-visual/)
+  const page=fs.readFileSync(path.join(scratch,fs.readdirSync(scratch)[0]),'utf8')
+  const data=JSON.parse(page.split('id="payload" type="application/json">')[1].split('</script>')[0])
+  assert.equal(data.running,true)
+  assert.deepEqual(data.rows.map(x=>[x.n,x.allowed]),[[1,true],[2,false]])
+  assert.equal(panel('--add','1').error,'PANEL_USAGE')
+  assert.equal(panel('--approved','--add','2').error,'PROJECT_REQUIRED')
+  assert(!fs.existsSync(path.join(dir,'sidebar')))
 })

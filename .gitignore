@@ -13,6 +13,11 @@
 !/.agents/skills/gptmulti/scripts/cli.mjs
 !/.agents/skills/gptmulti/scripts/local.mjs
 !/.agents/skills/gptmulti/scripts/protocol.mjs
+!/.agents/skills/gptmulti/scripts/panel.mjs
+!/.agents/skills/gptmulti/scripts/picker.html
+!/.agents/skills/gptmulti/scripts/sidebar.mjs
+!/.agents/skills/gptmulti/scripts/clean.mjs
+!/.agents/skills/gptmulti/scripts/clean-view.mjs
 !/.gitignore
 !/AGENTS.md
 !/GUIDE.md

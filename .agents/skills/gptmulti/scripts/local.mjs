@@ -2,10 +2,35 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { spawnSync } from 'node:child_process'
-import { Trace } from './protocol.mjs'
+import { Trace, uuid, projectId } from './protocol.mjs'
 
 export function fail(code, requestId) {
   throw Object.assign(Error(code), { code, requestId })
+}
+
+export function readConfig(file,profile) {
+  const c = JSON.parse(fs.readFileSync(file,'utf8'))
+  if (c?.profile !== profile || !uuid.test(c.relay) ||
+      (c.only !== undefined && (!uuid.test(c.only) || c.project === 'all')) ||
+      typeof c.home !== 'string' || !path.isAbsolute(c.home) ||
+      typeof c.exe !== 'string' || !path.isAbsolute(c.exe) || path.basename(c.exe).toLowerCase() !== 'codex.exe' ||
+      (!projectId.test(c.project) && !['all','none'].includes(c.project)) ||
+      (profile==='test' && !uuid.test(c.only))) fail('BAD_CONFIG')
+  return c
+}
+
+// Synchronous critical section only. Never clear a lock left by another process.
+export function locked(file,work) {
+  const owner=String(process.pid)
+  try { fs.writeFileSync(file,owner,{flag:'wx',mode:0o600}) }
+  catch(e) { if(e.code==='EEXIST')fail('MAINTENANCE_LOCKED'); throw e }
+  const initial=fs.lstatSync(file)
+  try { return work() }
+  finally {
+    const now=fs.lstatSync(file,{throwIfNoEntry:false})
+    if(now?.isFile() && now.ino===initial.ino && now.dev===initial.dev && fs.readFileSync(file,'utf8')===owner)
+      fs.unlinkSync(file)
+  }
 }
 
 // Codex stores are opened read-only, without immutable=1 (which skips the WAL).
