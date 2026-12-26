@@ -24,6 +24,8 @@
 !/GUIDE.md
 !/LICENSE
 !/README.md
+!/docs/
+!/docs/openai-desktop.md
 !/tests/gptmulti.test.mjs
 !/tools/check-release.mjs
 

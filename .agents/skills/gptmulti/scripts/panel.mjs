@@ -9,7 +9,7 @@ import { promisify } from 'node:util'
 import { DatabaseSync } from 'node:sqlite'
 import { fail,readConfig } from './local.mjs'
 import { uuid } from './protocol.mjs'
-import { selectable,register,selection,orca,orcaBrowser,urlFor,prepareInbox,destinations,managedCodex } from './sidebar.mjs'
+import { controllerWorkspace,selectable,register,selection,orca,orcaBrowser,urlFor,prepareInbox,destinations,managedCodex } from './sidebar.mjs'
 import { taskManager } from './tasks.mjs'
 
 const root=path.resolve(import.meta.dirname,'../../../..')
@@ -45,7 +45,7 @@ function snapshot(profile,id,allowPast=false){
       result.created>Date.now()) fail('REFRESH_LIST')
   const {chats:rows,nextCursor:cursor,total}=result.untrustedData
   if(total!==undefined&&(total!==rows.length||cursor!==null||result.continuation))fail('INCOMPLETE_PAGE')
-  return {id,created:result.created,rows,total,codexUnread:result.untrustedData.codexUnread,more:!!cursor,cursor,continuation:result.continuation===true}
+  return {id,created:result.created,rows,total,coverage:result.untrustedData.coverage,codexUnread:result.untrustedData.codexUnread,codexTotal:result.untrustedData.codexTotal,more:!!cursor,cursor,continuation:result.continuation===true}
 }
 
 // Navigation accepts a direction only. Cursors, scope, verified snapshots and
@@ -104,15 +104,17 @@ function pageLoader(profile,config){
 }
 
 export function render(board,{lang,live=false,demo=false,running=false,session,checks=[]}={}) {
-  const data={lang,live,demo,running,session,tasksOnly:!!board.tasksOnly,id:board.id,created:board.created,more:board.more,total:board.total,codexUnread:board.codexUnread,rows:[]}
+  const data={lang,live,demo,running,session,tasksOnly:!!board.tasksOnly,id:board.id,created:board.created,more:board.more,total:board.total,coverage:board.coverage,codexUnread:board.codexUnread,codexTotal:board.codexTotal,rows:[]}
   const groups=new Map()
   for(const [index,r] of board.rows.entries()){
     if(!groups.has(r.project))groups.set(r.project,groups.size+1)
-    const state=['active','idle','notLoaded'].includes(r.state)?r.state:'unknown'
+    const state=['active','idle','notLoaded','systemError'].includes(r.state)?r.state:'unknown'
     const codex=r.source==='codex'
     const {block,workspace}=checks[index]??(codex?{block:'unknownOwner'}:{})
-    data.rows.push({n:index+1,codex,block,workspace,group:groups.get(r.project),projectTitle:String(r.projectTitle||''),
-      title:String(r.title||''),updatedAt:Number.isFinite(r.updatedAt)?r.updatedAt:null,state,unread:r.unread===true,none:r.project==='none',allowed:!block&&selectable(r),
+    const remote=codex&&!!r.hostId&&r.hostId!=='local'
+    const chatProject=!!r.project?.startsWith('g-p-')
+    data.rows.push({n:index+1,codex,remote,chatProject,block:r.ambiguous?'ambiguous':block,workspace,group:groups.get(r.project),projectTitle:String(r.projectTitle||''),
+      title:String(r.title||''),updatedAt:Number.isFinite(r.updatedAt)?r.updatedAt:null,state,unread:typeof r.unread==='boolean'?r.unread:null,none:r.project==='none',allowed:!block&&selectable(r),
       canOpen:live&&!codex&&r.project==='none'&&typeof r.id==='string'&&uuid.test(r.id)})
   }
   const payload=JSON.stringify(data).replaceAll('<','\\u003c')
@@ -322,7 +324,7 @@ function sample(){
   })}
 }
 async function main(){
-  if(fs.realpathSync.native(process.cwd())!==fs.realpathSync.native(root))fail('RUN_FROM_GPTMULTI_ROOT')
+  controllerWorkspace(root)
   const {values:v,tokens}=parseArgs({tokens:true,options:Object.fromEntries(
     ['id','profile','add','lang','approved','inline','open','reopen','sample','running','tasks','list-tasks','inbox','targets'].map(k=>[k,{type:
       ['id','profile','add','lang'].includes(k)?'string':'boolean'}]))})
@@ -394,7 +396,7 @@ async function main(){
   return await picker.result
 }
 
-if (process.argv[1] && path.resolve(process.argv[1])===import.meta.filename) {
+if (import.meta.main || (process.argv[1] && path.resolve(process.argv[1])===import.meta.filename)) {
   try{
     const out=await main()
     console.log(JSON.stringify(out))

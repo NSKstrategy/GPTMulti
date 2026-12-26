@@ -7,6 +7,8 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { hash, instruction, projectId, uuid } from './protocol.mjs'
 import { Ledger, Reader, enqueue, fail, snapshot, recentRelays, readConfig, locked } from './local.mjs'
 
+import { controllerWorkspace } from './sidebar.mjs'
+
 const root = path.resolve(import.meta.dirname,'../../../..')
 const priv = path.join(root,'.gptmulti')
 const lock = path.join(priv,'maintenance.lock')
@@ -133,7 +135,7 @@ export function request(c,op,v,id,timeout) {
   // Mark new requests explicitly so old single-page evidence still replays as recorded.
   if(op==='sidebar'&&v.cursor===undefined){
     q.full=true
-    if(c.project==='all'&&!c.only)q.codexUnread=true
+    if(c.project==='all'&&!c.only){q.codexAll=true;q.desktop=true}
   }
   if (['chats','sidebar'].includes(op) && v.cursor !== undefined) q.cursor = checked(v.cursor,/^[a-zA-Z0-9_=+./:-]{1,4096}$/)
   if (op === 'resolve' || v.title !== undefined) q.title = checked(v.title,/^[^\0\r\n]{1,500}$/)
@@ -202,8 +204,7 @@ export async function observe(db,c,r,until,reader=new Reader(c,r)) {
 async function main() {
   let db, id
   try {
-    if (fs.realpathSync.native(process.cwd()).toLowerCase() !== fs.realpathSync.native(root).toLowerCase())
-      fail('RUN_FROM_GPTMULTI_ROOT')
+    const workspace = controllerWorkspace(root)
     // Maintenance also works before setup and must not open a writable ledger.
     if(process.argv[2]==='clean') {
       const {cleanCommand}=await import('./clean.mjs')
@@ -213,7 +214,7 @@ async function main() {
     if (op === 'setup') {
       const profiles = fs.existsSync(priv) ? fs.readdirSync(priv)
         .filter(n=>/^[a-z][a-z0-9-]{0,39}\.json$/.test(n)).map(n=>n.slice(0,-5)).sort() : []
-      return {workspace:path.basename(root),...setupStep(profile,v,profiles)}
+      return {workspace:path.basename(workspace),...setupStep(profile,v,profiles)}
     }
     if (op === 'relays') {
       const home = v.home ?? (process.env.CODEX_HOME || path.join(os.homedir(),'.codex'))
@@ -283,7 +284,7 @@ async function main() {
   } finally { db?.close() }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === import.meta.filename) {
+if (import.meta.main || (process.argv[1] && path.resolve(process.argv[1]) === import.meta.filename)) {
   const res = await main()
   console.log(JSON.stringify(res))
   if (res.error || ['failed','timeout','uncertain'].includes(res.state)) process.exitCode=1

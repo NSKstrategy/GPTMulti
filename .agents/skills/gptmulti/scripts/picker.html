@@ -70,6 +70,12 @@ footer{position:sticky;bottom:0;background:var(--bg);border-top:1px solid var(--
 .origin{display:inline-block;font-size:12px;color:var(--blue);background:var(--soft);padding:1px 6px;border-radius:5px;margin-right:6px}
 .destination{display:block;font-size:12px;font-weight:400;color:var(--sub)}
 td .track{margin:3px 8px;padding:2px 6px;background:none}
+#searchBar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 14px 0}
+#searchBar label{display:block;min-height:0;font-weight:600;color:var(--sub)}
+#query{flex:1 1 220px;min-width:0;width:auto;height:auto;padding:8px 10px;border-radius:7px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:text}
+#projectFilter{max-width:min(100%,18rem);min-width:0;background:var(--bg);color:var(--ink);font:inherit;border:1px solid var(--line);border-radius:7px;padding:8px}
+#query:focus,#projectFilter:focus{outline:2px solid var(--blue);outline-offset:1px}
+#searchCount{color:var(--blue);font-size:13px;font-weight:600}
 #filters{border-bottom:1px solid var(--line)}
 #filters button[data-key="unread"]::before{content:"";display:inline-block;width:8px;height:8px;background:#1684ef;border-radius:50%;margin-right:5px}
 #tasks{margin:8px 14px 14px}
@@ -98,6 +104,13 @@ td:not(:first-child) .open{display:block;padding-inline:0;width:fit-content}
 <section class="paging" id="paging" hidden></section>
 <div id="pageMessage" role="status"></div>
 <section id="guide" hidden><strong id="advice"></strong><small id="steps"></small></section>
+<div id="searchBar" role="search">
+<select id="projectFilter"></select>
+<label id="searchLabel" for="query"></label>
+<input id="query" type="search" maxlength="256" autocomplete="off" spellcheck="false">
+<output id="searchCount" for="query" aria-live="polite"></output>
+<button id="clearSearch" hidden></button>
+</div>
 <nav id="filters"></nav>
 <div id="toast" role="status"></div>
 <section id="tasks" hidden></section>
@@ -138,9 +151,13 @@ const dictionaries={
    back:'一覧に戻る',reopen:'GPTMulti 一覧画面',refresh:'GPTMulti 一覧更新',copy:'呼び出し文をコピー',copied:'コピーしました',
    expired:'登録受付は終了しました',readOnly:'閲覧専用',until:'登録受付は',end:'まで',viewEnd:'再読み込みは',
    ask:'Orcaのチャットで「{cmd}」と入力してください。',newList:'最新の一覧は「GPTMulti 一覧更新」で取得できます。',
-   date:'更新日時',type:'種別',reset:'標準に戻す',priority:'稼働中 → 未読 → 待機中 → 未読込 → 不明',
+   search:'検索',hint:'チャットタイトル・プロジェクト名・種別で検索',taskHint:'継続タスクのタイトルで検索',clear:'クリア',hits:'検索結果',outside:'検索外 {n}件',
+   desktop:'Desktopの通常履歴（アーカイブを除く）',partial:'一部の取得先を確認できません。取得できた会話のみ表示しています。',counts:'ChatGPT {g}件 ・ Codex このPC {l}件／その他 {r}件',remote:'Codex（このPC以外）',systemError:'システムエラー',ambiguous:'複数の取得先で同じIDを検出しました。',readUnknown:'既読状態不明',
+   combined:'ChatGPT ＋ このPCのCodex（既読を含む）',allProjects:'すべてのプロジェクト・未所属',
+   codexNote:'この一覧に含まれるCodexは、このPCの未読だけです。',
+   date:'更新日時',type:'種別',reset:'標準に戻す',priority:'稼働中 → 未読 → 非稼働 → 未読み込み → 不明',
    heading:'チャット一覧',preview:'左ペインのプレビュー',check:'表示',project:'プロジェクト',title:'チャットタイトル',status:'状態',
-   all:'すべて',active:'稼働中',unread:'未読',picked:'選択中',idle:'待機中',notLoaded:'未読込',unknown:'不明',
+   all:'すべて',active:'稼働中',unread:'未読',picked:'選択中',idle:'非稼働',notLoaded:'未読み込み',unknown:'不明',
    none:'未所属',missing:'所属未確認',noTitle:'無題',empty:'該当するチャットはありません',unavailable:'プロジェクト名またはチャット情報を確認できません。',
    note:'選んだ参照先を左ペインに追加します。登録だけでエージェントの起動や送信は行いません。',
    inline:'選択結果をチャットに貼り付けて登録を依頼してください。',choice:'左ペイン登録用の選択番号',more:'次のページがあります。続きは「次のページ」と依頼してください。',
@@ -165,6 +182,10 @@ const dictionaries={
    back:'Back to list',reopen:'GPTMulti open picker',refresh:'GPTMulti refresh picker',copy:'Copy command',copied:'Copied',
    expired:'Registration closed',readOnly:'View only',until:'Register until',end:'',viewEnd:'Reload until',
    ask:'In Orca chat, type “{cmd}”.',newList:'Use “GPTMulti refresh picker” for a new list.',
+   search:'Search',hint:'Search chat titles, projects or types',taskHint:'Search follow-up titles',clear:'Clear',hits:'Matches',outside:'{n} outside search',
+   desktop:'Desktop history (excluding archives)',partial:'Some sources could not be verified. Only retrieved chats are shown.',counts:'ChatGPT {g} · Codex local {l} / other {r}',remote:'Codex (other host)',systemError:'System error',ambiguous:'Same ID on multiple hosts.',readUnknown:'Read status unknown',
+   combined:'ChatGPT + local Codex (including read chats)',allProjects:'All projects and unassigned',
+   codexNote:'Only unread Codex chats on this PC are listed.',
    date:'Updated',type:'Type',reset:'Reset sort',priority:'Active → Unread → Idle → Not loaded → Unknown',
    heading:'Chats',preview:'Sidebar preview',check:'Show',project:'Project',title:'Chat title',status:'Status',
    all:'All',active:'Running',unread:'Unread',picked:'Selected',idle:'Idle',notLoaded:'Not loaded',unknown:'Unknown',
@@ -192,7 +213,11 @@ const dictionaries={
    back:'返回列表',reopen:'GPTMulti 打开列表',refresh:'GPTMulti 刷新列表',copy:'复制指令',copied:'已复制',
    expired:'登记已结束',readOnly:'只读',until:'登记截止时间',end:'',viewEnd:'可重新加载至',
    ask:'请在 Orca 聊天中输入“{cmd}”。',newList:'输入“GPTMulti 刷新列表”获取最新列表。',
-   date:'更新时间',type:'类型',reset:'默认排序',priority:'运行中 → 未读 → 待命 → 未加载 → 未知',
+   search:'搜索',hint:'搜索聊天标题、项目名称或类型',taskHint:'搜索跟进任务标题',clear:'清除',hits:'搜索结果',outside:'搜索范围外 {n} 条',
+   desktop:'桌面端历史（不含归档）',partial:'部分来源未能确认，仅显示已获取的会话。',counts:'ChatGPT {g} 条 · Codex 本机 {l} 条／其他 {r} 条',remote:'Codex（其他主机）',systemError:'系统错误',ambiguous:'多个主机有相同的 ID。',readUnknown:'已读状态未知',
+   combined:'ChatGPT + 本机 Codex（含已读）',allProjects:'所有项目和未归属',
+   codexNote:'列表仅包含本机未读的 Codex 聊天。',
+   date:'更新时间',type:'类型',reset:'默认排序',priority:'运行中 → 未读 → 空闲 → 未加载 → 未知',
    heading:'聊天列表',preview:'侧边栏预览',check:'显示',project:'项目',title:'聊天标题',status:'状态',
    all:'全部',active:'运行中',unread:'未读',picked:'已选择',idle:'空闲',notLoaded:'未加载',unknown:'未知',
    none:'未加入项目',missing:'未确认',noTitle:'无标题',empty:'没有匹配的聊天',unavailable:'无法确认项目名称或聊天信息。',
@@ -260,10 +285,11 @@ function sortRows(rows,key,desc,compare){
 function drawPages(view){
  if(!nav&&!complete)return
  if(complete&&!view)view=windowOf(cfg.rows.filter(r=>matches(r,mode)),pageIndex)
- const scope=cfg.codexUnread!==undefined?tr.mixed:{all:tr.scopeAll,none:tr.scopeNone,project:tr.scopeProject,single:tr.scopeSingle}[nav?.scope]
+ const scope=cfg.coverage?tr.desktop:cfg.codexTotal!==undefined?tr.combined:cfg.codexUnread!==undefined?tr.mixed:{all:tr.scopeAll,none:tr.scopeNone,project:tr.scopeProject,single:tr.scopeSingle}[nav?.scope]
  const n=cfg.rows.length
- const range=complete?(mode==='all'?tr.total:tr.filtered)
-   .replace('{total}',n).replace('{hits}',view.hits).replace('{filter}',tr[mode])
+ const searching=terms.length||projectFilter.value
+ const range=complete?(mode==='all'&&!searching?tr.total:tr.filtered)
+   .replace('{total}',n).replace('{hits}',view.hits).replace('{filter}',searching&&mode==='all'?tr.hits:tr[mode])
    .replace('{a}',view.first).replace('{b}',view.last):
    n&&nav.offset!==null?tr.range.replace('{a}',nav.offset+1).replace('{b}',nav.offset+n):tr.size.replace('{n}',n)
  const page=complete?'':nav.number?tr.page.replace('{n}',nav.number):tr.continued
@@ -291,7 +317,11 @@ function drawPages(view){
      button.onclick=()=>complete&&action!=='refresh'?changePage(view.page+(action==='next'?1:-1)):navigate(action)
    }
    const desc=complete?tr.fullBasis:['none','single'].includes(nav.scope)?tr.limited:tr.basis
-   if(id==='paging')put(bar,'small',desc.replace('{order}',recent?tr.recent:tr.history))
+   if(id==='paging'){
+     const summary=cfg.coverage?tr.counts.replace('{g}',n-cfg.codexTotal).replace('{l}',cfg.coverage.local)
+       .replace('{r}',cfg.codexTotal-cfg.coverage.local)+' · ':''
+     put(bar,'small',summary+(cfg.coverage?.partial?tr.partial:desc.replace('{order}',recent?tr.recent:tr.history)))
+   }
  }
 }
 async function navigate(direction){
@@ -301,7 +331,7 @@ async function navigate(direction){
  const msg=el('pageMessage')
  msg.textContent=tr.busyPage
  window.scrollTo(0,0)
- for(const id of ['board','filters','session','tasks'])el(id).inert=true
+ for(const id of ['board','filters','session','tasks','searchBar'])el(id).inert=true
  drawPages()
  try{
    const res=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'application/json'},body:postBody({navigate:direction})})
@@ -310,7 +340,7 @@ async function navigate(direction){
    location.reload()
  }catch{
    busy=false
-   for(const id of ['board','filters','session','tasks'])el(id).inert=false
+   for(const id of ['board','filters','session','tasks','searchBar'])el(id).inert=false
    msg.textContent=Date.now()>=session.viewUntil?tr.expiredView:tr.pageError
    drawPages()
  }
@@ -318,12 +348,31 @@ async function navigate(direction){
 const tracking=Array.isArray(session?.tasks)
 const filters=cfg.tasksOnly?['tasks']:['all','active','unread',...(cfg.codexUnread!==undefined?['codex']:[]),'picked',...(tracking?['none','tasks']:[])]
 let mode=cfg.tasksOnly?'tasks':cfg.running?'active':'all',locked=false
+const query=el('query'),projectFilter=el('projectFilter')
+projectFilter.setAttribute('aria-label',tr.project)
+put(projectFilter,'option',tr.allProjects).value=''
+function projectChoices(rows){
+ const choices=new Map()
+ for(const r of rows){
+   if(!choices.has(r.group))choices.set(r.group,{row:r,count:0})
+   choices.get(r.group).count++
+ }
+ return [...choices.values()]
+}
+const choices=projectChoices(cfg.rows).sort((a,b)=>Number(a.row.none)-Number(b.row.none)||
+ collator.compare(a.row.projectTitle,b.row.projectTitle))
+for(const {row,count} of choices){
+ const label=row.none?tr.none:(row.codex&&!row.chatProject?'Codex':'ChatGPT')+' · '+(row.projectTitle||tr.missing)
+ put(projectFilter,'option',label+' ('+count+')').value=String(row.group)
+}
+el('searchLabel').textContent=tr.search
+el('clearSearch').textContent=tr.clear
 const storageKey='gptmulti:'+cfg.id+':'+location.pathname
 const remember=()=>{
  if(!session)return
  try{
    if(locked)sessionStorage.removeItem(storageKey)
-   else sessionStorage.setItem(storageKey,JSON.stringify({mode,pageIndex,sortKey,descending,numbers:[...selected]}))
+   else sessionStorage.setItem(storageKey,JSON.stringify({mode,pageIndex,sortKey,descending,project:projectFilter.value,query:query.value,numbers:[...selected]}))
  }catch{}
 }
 if(session){
@@ -332,6 +381,8 @@ if(session){
    const previous=JSON.parse(sessionStorage.getItem(storageKey))
    if(!locked&&previous){
      if(filters.includes(previous.mode))mode=previous.mode
+     if(choices.some(x=>String(x.row.group)===previous.project))projectFilter.value=previous.project
+     if(typeof previous.query==='string')query.value=previous.query.slice(0,256)
      if((complete||cfg.demo)&&sortKeys.includes(previous.sortKey)){
        sortKey=previous.sortKey
        descending=previous.descending===true
@@ -342,7 +393,7 @@ if(session){
  }catch{}
 }
 const available=r=>r.allowed&&!session?.added?.includes(r.n)
-const matches=(r,f)=>f==='all'||(f==='codex'?r.codex:f==='picked'?selected.has(r.n):f==='unread'?r.unread:f==='none'?r.none:r.state===f)
+const matches=(r,f)=>inSearch(r)&&(f==='all'||(f==='codex'?r.codex&&r.unread:f==='picked'?selected.has(r.n):f==='unread'?r.unread:f==='none'?r.none:r.state===f))
 const group=rows=>{
  const groups=new Map()
  for(const r of rows) {
@@ -351,8 +402,47 @@ const group=rows=>{
  }
  return groups.values()
 }
-const projectName=r=>r.none?'GPTMulti':r.projectTitle?(r.codex?'Codex - ':'GPT - ')+r.projectTitle:tr.missing
+const projectName=r=>r.none?'GPTMulti':r.projectTitle?(r.codex&&!r.chatProject?'Codex - ':'GPT - ')+r.projectTitle:tr.missing
 const projectLabel=r=>r.block==='managed'?(r.workspace||tr.managed):projectName(r)
+// Search source metadata only. The shared inbox label would match every unassigned row.
+function fold(value){
+ return String(value??'').normalize('NFKC').toLowerCase()
+}
+function keywords(value){
+ return fold(value).split(/\s+/u).filter(Boolean)
+}
+function searchText(r,none){
+ return [r.title,r.none?none:r.projectTitle,r.workspace,r.codex?'Codex':'ChatGPT'].map(fold).join('\n')
+}
+function containsAll(text,terms){
+ return terms.every(term=>text.includes(term))
+}
+const indexByRow=new Map(cfg.rows.map(r=>[r,searchText(r,tr.none)]))
+let terms=keywords(query.value)
+function inProject(r,key){return !key||String(r.group)===key}
+const inSearch=r=>inProject(r,projectFilter.value)&&containsAll(indexByRow.get(r),terms)
+const matchingTasks=()=>tasks.filter(task=>containsAll(fold(task.title),terms))
+function searchChanged(){
+ terms=keywords(query.value)
+ pageIndex=0
+ el('toast').textContent=''
+ paint()
+}
+// Some IMEs send the final input while isComposing is still true.
+// Use real event listeners and deduplicate the final input/commit pair.
+function bindSearch(field,apply){
+ let last=field.value
+ function sync(){
+   if(last===field.value)return
+   last=field.value
+   apply()
+ }
+ for(const event of ['input','compositionend','change','search'])field.addEventListener(event,sync)
+ return ()=>{last=field.value;apply()}
+}
+const resetSearch=bindSearch(query,searchChanged)
+projectFilter.onchange=searchChanged
+el('clearSearch').onclick=()=>{query.value='';if(mode!=='tasks')projectFilter.value='';resetSearch();query.focus()}
 el('heading').textContent=cfg.tasksOnly?tr.tasks:tr.heading
 el('advice').textContent=tr.inbox
 el('steps').textContent=tr.steps
@@ -408,7 +498,7 @@ const buttons=filters.map(f=>{
 })
 const bulk=put(el('filters'),'button')
 bulk.id='bulk'
-const candidates=()=>cfg.rows.filter(r=>r.none&&r.unread&&available(r)&&!selected.has(r.n)&&
+const candidates=()=>cfg.rows.filter(r=>inSearch(r)&&r.none&&r.unread&&available(r)&&!selected.has(r.n)&&
  (mode!=='codex'||r.codex))
 bulk.onclick=()=>{
  if(locked||busy)return
@@ -441,8 +531,9 @@ async function updateTask(action,item){
 function drawTasks(){
  const pane=el('tasks')
  pane.replaceChildren()
- put(pane,'p',tasks.length?tr.taskNote:tr.taskEmpty)
- for(const task of tasks){
+ const shown=matchingTasks()
+ put(pane,'p',shown.length?tr.taskNote:terms.length?tr.empty:tr.taskEmpty)
+ for(const task of shown){
    const line=put(pane,'div',undefined,'task')
    put(line,'strong',task.title)
    openChat(line,'/task/'+task.ref)
@@ -476,13 +567,14 @@ function summary(){
  }
  buttons.forEach((button,i)=>{
    const k=filters[i]
-   button.textContent=tr[k]+' '+(k==='tasks'?tasks.length:cfg.rows.filter(r=>matches(r,k)).length)
+   button.textContent=tr[k]+' '+(k==='tasks'?matchingTasks().length:cfg.rows.filter(r=>matches(r,k)).length)
    button.setAttribute('aria-pressed',String(k===mode))
  })
  const eligible=candidates().length
  bulk.hidden=locked||!eligible||!['all','unread','none','codex'].includes(mode)
  bulk.textContent=tr.bulk+' ('+eligible+')'
- el('count').textContent=tr.picked+' '+picked.length
+ const outside=picked.filter(r=>!inSearch(r)).length
+ el('count').textContent=tr.picked+' '+picked.length+(outside?' · '+tr.outside.replace('{n}',outside):'')
  el('choice').hidden=cfg.live||cfg.demo||!picked.length
  el('choice').value=tr.request+' '+cfg.id+' / '+picked.map(r=>r.n).join(',')
  el('add').disabled=locked||!picked.length
@@ -492,6 +584,13 @@ function paint(){
  showOrder()
  const filtered=sortRows(cfg.rows.filter(r=>matches(r,mode)),sortKey,descending,collator.compare)
  const view=complete?windowOf(filtered,pageIndex):null
+ query.placeholder=trackingView?tr.taskHint:tr.hint
+ query.disabled=busy||session?.state==='pending'
+ projectFilter.hidden=trackingView||!choices.length
+ projectFilter.disabled=query.disabled
+ el('clearSearch').hidden=!query.value&&(trackingView||!projectFilter.value)
+ el('clearSearch').disabled=query.disabled
+ el('searchCount').textContent=(terms.length||(!trackingView&&projectFilter.value))?tr.hits+' '+(trackingView?matchingTasks().length:filtered.length)+' / '+(trackingView?tasks.length:cfg.rows.length):''
  if(view)pageIndex=view.page
  el('paging').hidden=el('bottom').hidden=(!nav&&!complete)||trackingView
  if(!trackingView)drawPages(view)
@@ -517,14 +616,15 @@ function paint(){
      if(r.none&&!r.block)put(project,'small',tr.caption,'destination')
      const name=put(row,'td')
      put(name,'span',(nav?.offset||0)+r.n,'num')
-     if(cfg.codexUnread!==undefined)put(name,'span',r.codex?'Codex':'ChatGPT','origin')
+     if(cfg.codexUnread!==undefined)put(name,'span',r.remote?tr.remote:r.codex?'Codex':'ChatGPT','origin')
      put(name,'span',r.title||tr.noTitle)
      const updated=timeOf(r)
      if(Number.isFinite(updated?.getTime()))put(name,'small',tr.updated+' '+formatTime.format(updated),'updated')
      const status=put(row,'td')
      put(status,'div',tr[r.state]||tr.unknown,'badge '+r.state)
      if(r.unread){put(status,'br');put(status,'div',tr.unread,'badge unread')}
-     if(r.canOpen){
+     if(r.unread===null)put(status,'small',tr.readUnknown)
+      if(r.canOpen){
        const links=put(name,'div')
        openChat(links,'/chat/'+(nav?session.pageKey+'/':'')+r.n)
        if(tracking){
@@ -567,7 +667,7 @@ function paint(){
      }
    }
  }
- el('empty').textContent=list.childElementCount?'':tr.empty
+ el('empty').textContent=list.childElementCount?'':tr.empty+(terms.length&&cfg.codexTotal===undefined&&cfg.codexUnread!==undefined?' '+tr.codexNote:'')
  summary()
 }
 function showSession(){
@@ -583,7 +683,7 @@ function showSession(){
  el('back').hidden=cfg.tasksOnly
  el('session').hidden=false
  el('back').textContent=tr.back
- el('back').onclick=()=>{mode='all';pageIndex=0;paint();window.scrollTo(0,0)}
+ el('back').onclick=()=>{mode='all';query.value='';projectFilter.value='';resetSearch();window.scrollTo(0,0)}
  if(nav&&now>=session.viewUntil){
    el('pageMessage').textContent=tr.expiredView
    drawPages()

@@ -593,6 +593,7 @@ test('picker treats title markup and replacement syntax as data and hides servic
 })
 test('one sidebar request follows every batch and keeps stable numbers across filters',async()=>{
   const q=request({...c,project:'all'},'sidebar',{},randomUUID())
+  delete q.desktop // Replay the previous local-only protocol.
   const rows=Array.from({length:404},(_,i)=>({...row,id:randomUUID(),projectId:i<30?c.project:null,
     status:i===403?'active':'idle',isUnread:i===201,updatedAt:1000-i}))
   const batches=Array.from({length:9},(_,i)=>({threads:rows.slice(i*50,i*50+50),nextCursor:i===8?null:'next'+i}))
@@ -619,6 +620,88 @@ test('one sidebar request follows every batch and keeps stable numbers across fi
   assert.equal(view(payload.rows.filter(x=>x.unread),0).items[0].n,202)
   assert.equal(view([],0).last,0)
   assert(!html.includes(rows[403].id))
+})
+
+test('Japanese IME input filters before or at commit, with no trailing input required',()=>{
+  const html=render({rows:[],id:randomUUID()},{lang:'ja'})
+  const src=html.slice(html.indexOf('function bindSearch('),html.indexOf('const resetSearch='))
+  const bind=runInNewContext(src+';bindSearch')
+  const field=Object.assign(new EventTarget(),{value:''}),seen=[]
+  const reset=bind(field,()=>seen.push(field.value))
+  const emit=(type,composing=false)=>field.dispatchEvent(Object.assign(new Event(type),{isComposing:composing}))
+  field.value='画面'
+  emit('input',true)
+  assert.deepEqual(seen,['画面'])
+  field.value='画面遷移図'
+  emit('compositionend')
+  assert.equal(seen.at(-1),'画面遷移図')
+  emit('input')
+  emit('change')
+  assert.equal(seen.length,2)
+  field.value=''
+  reset()
+  field.value='画面遷移図'
+  emit('input',true)
+  emit('compositionend')
+  assert.deepEqual(seen,['画面','画面遷移図','','画面遷移図'])
+  field.value=''
+  emit('search')
+  assert.equal(seen.at(-1),'')
+})
+
+test('project selection and text search include read Codex, unread filters remain explicit',()=>{
+  const html=render({id:randomUUID(),rows:[],total:0},{lang:'ja'})
+  const section=(a,b)=>html.slice(html.indexOf(a),html.indexOf(b,html.indexOf(a)))
+  const code=section('function projectChoices(','const choices=projectChoices')+
+    section('function fold(','const indexByRow=')+
+    section('function inProject(','const inSearch=')+
+    section('const matches=','const group=')
+  const projectFilter={value:''}
+  const {projectChoices,matches}=runInNewContext(code+
+    'const inSearch=r=>inProject(r,projectFilter.value)&&containsAll(searchText(r,""),keywords("引継"));({projectChoices,matches})',{projectFilter})
+  const a={group:1,title:'引継ぎ',codex:true,unread:false,projectTitle:'Project'}
+  const b={...a,group:2,codex:false,unread:true}
+  const c={...a,title:'引継ぎ２',unread:true}
+  assert.deepEqual(Array.from(projectChoices([a,b,c]),it=>it.count),[2,1])
+  const filter=mode=>[a,b,c].filter(r=>matches(r,mode))
+  assert.deepEqual(filter('all'),[a,b,c])
+  assert.deepEqual(filter('unread'),[b,c])
+  assert.deepEqual(filter('codex'),[c])
+  projectFilter.value='1'
+  assert.deepEqual(filter('all'),[a,c])
+  assert.deepEqual(filter('unread'),[c])
+})
+
+test('local search matches across metadata and pages without matching the generated inbox',()=>{
+  const rows=Array.from({length:105},(_,i)=>({...boardRows()[2],title:'Task '+i}))
+  rows[100]={...rows[100],title:'引継ぎ２ （GPTMulti）',unread:false}
+  rows[104]={...rows[104],project:'codex-'+randomUUID(),projectTitle:'改善チーム',source:'codex',title:'引継ぎ2 [a+b]'}
+  const html=render({rows,total:rows.length,created:Date.now(),id:randomUUID()},{lang:'ja'})
+  const data=JSON.parse(html.split('id="payload" type="application/json">')[1].split('</script>')[0])
+  const fn=html.slice(html.indexOf('function fold('),html.indexOf('const indexByRow='))+
+    html.slice(html.indexOf('function windowOf('),html.indexOf('function changePage('))
+  const {keywords,searchText,containsAll,windowOf}=runInNewContext(fn+';({keywords,searchText,containsAll,windowOf})')
+  const results=q=>data.rows.filter(r=>containsAll(searchText(r,'未所属'),keywords(q)))
+  assert.equal(results('　 ').length,105)
+  assert.equal(results('引継ぎ2').length,2)
+  assert.equal(windowOf(results('ＧＰＴｍｕｌｔｉ　引継ぎ2'),0).items[0].n,101)
+  assert.deepEqual(results('改善 コーデックス').map(r=>r.n),[])
+  assert.deepEqual(results('改善　CODEX [a+b]').map(r=>r.n),[105])
+  assert.deepEqual(results('未所属 chatgpt ２').filter(r=>r.unread).map(r=>r.n),[3,13,21,22,23,24,25,26,27,28,29,30,33,43,53,63,73,83,93,103])
+  assert.equal(results('.*').length,0)
+  assert.equal(selection(rows,[results('改善')[0].n])[0].id,rows[104].id)
+})
+
+test('search excludes nonmatching unread rows from bulk actions and keeps prior selections',()=>{
+  const html=render({rows:[],total:0,id:randomUUID()},{lang:'ja'})
+  const fn=html.slice(html.indexOf('const candidates=()'),html.indexOf('bulk.onclick='))
+  const rows=Array.from({length:5},(_,i)=>({n:i+1,none:true,unread:true}))
+  rows[4].none=false
+  const selected=new Set([1])
+  const candidates=runInNewContext(fn+';candidates',{cfg:{rows},mode:'unread',selected,
+    available:r=>r.n!==4,inSearch:r=>r.n>=3})
+  assert.deepEqual(Array.from(candidates(),r=>r.n),[3])
+  assert.deepEqual([...selected],[1])
 })
 
 test('sort all matching rows before paging, keep original IDs, tie order and undated rows last',()=>{
@@ -933,18 +1016,83 @@ test('reopen picks only a completed sidebar request from the same relay',t=>{
   assert.equal(lastSidebar(root,'qa'),expected)
 })
 
-test('mixed picker includes only local unread Codex, never sends its IDs to ChatGPT',async t=>{
+test('Desktop follows each host to completion and reconciles recent and pinned across both sources',async t=>{
   const q=request({...c,project:'all'},'sidebar',{},randomUUID())
+  assert.equal(q.desktop,true)
+  const d={kind:'codex',hostId:'durable',id:randomUUID(),projectId:null,status:'idle',
+    title:'Remote',isUnread:true,summary:'private',updatedAt:40}
+  const shared={...d,id:randomUUID(),projectId:c.project,isUnread:false,updatedAt:30}
+  const pinned={...d,id:randomUUID(),hostId:'extra',updatedAt:20}
+  const archived={...d,id:randomUUID(),isArchived:true}
+  const recent={threads:[d,archived],pinnedThreads:[pinned,d]}
+  const page=(...threads)=>({threads,nextCursor:null})
+  const replies=[{projects:[{projectId:c.project,projectKind:'chatgpt',label:'Example'}]},
+    page(row,{...row,id:randomUUID(),archived:true}),recent,page(),
+    {threads:[d],nextCursor:'more'},page(shared),page()]
+  const {data,calls}=await simulate(q,replies)
+  assert.deepEqual(calls.slice(3).map(x=>x.arguments.hostId),['local','durable','durable','extra'])
+  assert.equal(calls[5].arguments.cursor,'more')
+  assert(calls.every(x=>!x.arguments.archived))
+  assert.deepEqual(data.coverage,{hosts:3,supplement:1,partial:false,local:0})
+  assert.equal(data.total,4)
+  assert.equal(data.codexUnread,2)
+  assert.equal(data.chats[1].project,c.project)
+  assert.equal(data.chats[1].projectTitle,'Example')
+  assert.equal(data.chats[2].id,pinned.id)
+  assert(!JSON.stringify(data).includes('private'))
+  const board={...data,rows:data.chats,id:q.id}
+  const html=render(board,{lang:'ja',live:true,checks:data.chats.map(()=>({}))})
+  const payload=JSON.parse(html.split('id="payload" type="application/json">')[1].split('</script>')[0])
+  assert.equal(payload.rows[0].remote,true)
+  assert.equal(payload.rows[0].allowed,true)
+  assert.equal(payload.rows[1].group,payload.rows[3].group)
+  assert.equal(payload.rows[1].allowed,true)
+  const {root,repos,mock}=mockRuntime(t)
+  register(root,'demo',data.chats,[2,4],mock,()=>new Map())
+  assert.equal(repos.length,1)
+  assert.equal(inspectProject(path.dirname(repos[0].path),mock).workspaces.length,2)
+  assert.equal((await simulate(q,replies,events=>{events[4].arguments.hostId='local'})).error,'TOOL_MISMATCH')
+  assert.equal((await simulate(q,replies.slice(0,-1))).error,'MISSING_EVIDENCE')
+})
+
+test('durable history is paged even when absent from recent, failed hosts remain visibly incomplete',async()=>{
+  const q=request({...c,project:'all'},'sidebar',{},randomUUID())
+  const empty={threads:[],nextCursor:null},recent={threads:[],pinnedThreads:[]}
+  const local={...row,kind:'codex',hostId:'local',id:randomUUID(),projectId:null,status:'systemError'}
+  const replies=[{projects:[]},empty,recent,{...empty,threads:[local]},empty]
+  const {data,calls}=await simulate(q,replies)
+  assert.equal(calls.at(-1).arguments.hostId,'durable')
+  assert.equal(data.chats[0].state,'systemError')
+  const partial=await simulate(q,replies,events=>{events.at(-1).result.isError=true})
+  assert.equal(partial.data.coverage.partial,true)
+  assert.equal(partial.data.total,1)
+  assert.equal((await simulate(q,[...replies.slice(0,-1),{threads:[local],nextCursor:null}])).error,'HOST_MISMATCH')
+  const duplicate=await simulate(q,[...replies.slice(0,-1),{threads:[{...local,hostId:'durable'}],nextCursor:null}])
+  assert.equal(duplicate.data.chats.length,2)
+  assert.throws(()=>selection(duplicate.data.chats,[1]),/INCOMPLETE_CHAT/)
+})
+
+test('mixed picker includes read and unread local Codex and replays older snapshots without renumbering',async t=>{
+  const q=request({...c,project:'all'},'sidebar',{},randomUUID())
+  delete q.desktop // Previous local-only protocol.
   const id=randomUUID(),projectId=randomUUID()
   const u={id,hostId:'local',kind:'codex',projectId:null,title:'task',summary:'secret',isUnread:true,updatedAt:50}
   const replies=[{projects:[{projectKind:'local',projectId,label:'Work'}]},
     {threads:[{...row,projectId:null,isUnread:true,updatedAt:10}],nextCursor:null},
-    {threads:[u,{...u,hostId:'remote'},{...u,isUnread:false}],nextCursor:'follow'},
+    {threads:[u,{...u,hostId:'remote'},{...u,id:randomUUID(),isUnread:false,projectId,updatedAt:20}],nextCursor:'follow'},
     {threads:[{...u,id:randomUUID(),projectId,updatedAt:30}],nextCursor:null}]
   const {calls,data}=await simulate(q,replies)
   assert.deepEqual(calls.slice(2).map(x=>x.arguments.source),['codex','codex'])
   assert.equal(data.codexUnread,2)
-  assert.equal(data.total,3)
+  assert.equal(data.codexTotal,3)
+  assert.equal(data.total,4)
+  assert.equal(data.chats[2].unread,false)
+  assert.equal(data.chats[2].projectTitle,'Work')
+  const legacy={...q,codexUnread:true}
+  delete legacy.codexAll
+  const prev=await simulate(legacy,replies)
+  assert.equal(prev.data.codexTotal,undefined)
+  assert.deepEqual(prev.data.chats,data.chats.filter(r=>r.source!=='codex'||r.unread))
   assert.equal(data.chats[0].project,'none')
   assert.equal(data.chats[1].projectTitle,'Work')
   assert.equal(selection(data.chats,[1,2,3]).length,3)
@@ -976,7 +1124,9 @@ test('Orca matches the current Codex handle by ID and rejects duplicate or uncer
   assert.equal(destinations(rows,run,bad)[1].block,'unknownOwner')
   assert.throws(()=>register(root,'demo',rows,[1,2],run,lookup),/ALREADY_MANAGED/)
   assert.throws(()=>register(root,'demo',rows,[2],run,bad),/ORCA_STATUS_UNKNOWN/)
-  assert.throws(()=>selection([{...rows[1],unread:false}],[1]),/INCOMPLETE_CHAT/)
+  const read={...rows[1],unread:false}
+  assert.equal(selection([read],[1])[0].id,read.id)
+  assert.throws(()=>register(root,'demo',[read],[1],run,lookup),/ALREADY_MANAGED/)
 })
 
 test('reuse live matching pickers, replace only expired empty picker tabs',()=>{
@@ -1058,6 +1208,40 @@ function mockRuntime(t){
   return {root,repos,worktrees,mock,get writes(){return writes}}
 }
 
+test('only an explicitly linked management inbox shares setup and panel data with its host',t=>{
+  const {root,repos,mock}=mockRuntime(t)
+  const sub='.agents/skills/gptmulti'
+  for(const name of files.filter(x=>x.startsWith(sub+'/'))){
+    const dest=path.join(root,name)
+    fs.mkdirSync(path.dirname(dest),{recursive:true})
+    fs.copyFileSync(path.join(import.meta.dirname,'..',name),dest)
+  }
+  prepareInbox(root,'catalog',mock)
+  const here=repos[0].path
+  fs.writeFileSync(path.join(root,'.gptmulti','catalog.json'),'{}')
+  const run=(cwd,command,...args)=>{
+    const child=spawnSync(process.execPath,[command,...args],{cwd,encoding:'utf8',windowsHide:true})
+    assert(child.stdout.trim(),child.stderr)
+    return JSON.parse(child.stdout)
+  }
+  const cli=path.join(sub,'scripts','cli.mjs'),panel=path.join(sub,'scripts','panel.mjs')
+  assert.equal(run(here,path.join(root,cli),'setup','--profile','catalog').error,'RUN_FROM_GPTMULTI_ROOT')
+  const link=dir=>{
+    fs.mkdirSync(path.join(dir,sub,'..'),{recursive:true})
+    fs.symlinkSync(path.join(root,sub),path.join(dir,sub),process.platform==='win32'?'junction':'dir')
+  }
+  link(here)
+  const result=run(here,cli,'setup','--profile','catalog')
+  assert.equal(result.workspace,'GPTMulti')
+  assert.equal(result.step,'configured')
+  assert.equal(run(here,panel,'--sample').sample.startsWith(path.join(root,'.gptmulti')),true)
+  assert(!fs.existsSync(path.join(here,'.gptmulti')))
+  const other=path.join(root,'other','GPTMulti')
+  link(other)
+  assert.equal(run(other,cli,'setup').error,'RUN_FROM_GPTMULTI_ROOT')
+  assert.equal(run(other,panel,'--sample').error,'RUN_FROM_GPTMULTI_ROOT')
+})
+
 test('GPTMulti inbox is local, shared by both types, and cannot take over an existing project',t=>{
   const {root,repos,worktrees,mock}=mockRuntime(t)
   repos.push({path:root,displayName:'GPTMulti'})
@@ -1130,7 +1314,8 @@ test('installed panel replays a verified listing, preserves numbering and refuse
   const cfg={...c,profile:'catalog',project:'all',home,exe:path.join(root,'codex.exe'),timeout:120}
   fs.writeFileSync(path.join(dir,'catalog.json'),JSON.stringify(cfg))
   const q=request(cfg,'sidebar',{},randomUUID())
-  delete q.codexUnread // Legacy verified snapshot has only ChatGPT records.
+  delete q.desktop
+  delete q.codexAll // Legacy verified snapshot has only ChatGPT records.
   const {calls}=await simulate(q,[{projects:[{projectId:c.project,label:'Demo',projectKind:'chatgpt'}]},
     {threads:[{...row,status:'active'},{...row,id:randomUUID(),projectId:null}],nextCursor:null}])
   const log=path.join(home,'sessions','log-'+c.relay+'.jsonl')

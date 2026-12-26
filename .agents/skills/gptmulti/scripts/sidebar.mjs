@@ -20,12 +20,10 @@ const shortcut=codex=>codex?'Codex.url':'ChatGPT.url'
 const branchName=(id,codex)=>'chat-'+key(codex?'codex:'+id:id)
 
 export function selectable(row) {
-  if(!uuid.test(row.id)||!safeName(row.title))return false
-  if(isCodex(row)){
-    if(row.unread!==true)return false
-  }else if(row.source!==undefined&&row.source!=='chatgpt')return false
+  if(row.ambiguous||!uuid.test(row.id)||!safeName(row.title))return false
+  if(!isCodex(row)&&row.source!==undefined&&row.source!=='chatgpt')return false
   if(row.project==='none')return row.projectTitle==null
-  return (isCodex(row)?codexGroup(row.project):projectId.test(row.project))&&!!safeName(row.projectTitle)
+  return (projectId.test(row.project)||(isCodex(row)&&codexGroup(row.project)))&&!!safeName(row.projectTitle)
 }
 
 export function selection(rows,numbers) {
@@ -149,7 +147,7 @@ function folderName(first) {
   if(first.project==='none')return inbox
   const name=Array.from(safeName(first.projectTitle).replace(/[<>:"/\\|?*]/g,'_'))
     .slice(0,38).join('').replace(/[. ]+$/g,'')
-  return (isCodex(first)?'Codex - ':'GPT - ')+(name||'Project')+' ['+key(first.project).slice(0,6)+']'
+  return (codexGroup(first.project)?'Codex - ':'GPT - ')+(name||'Project')+' ['+key(first.project).slice(0,6)+']'
 }
 export function managedProject(parent) {
   const m=readJson(path.join(parent,'project.json'))
@@ -164,6 +162,25 @@ export function managedProject(parent) {
       !m.folder.endsWith(' ['+key(m.project).slice(0,6)+']')) fail('UNMANAGED_PROJECT')
   return m
 }
+// An explicitly linked inbox runs the original installation, with the original
+// ledger and sidebar. Keep Orca's cwd at the inbox so new tabs open there.
+export function controllerWorkspace(root){
+  const host=fs.realpathSync.native(root),here=fs.realpathSync.native(process.cwd())
+  if(!path.relative(host,here))return here
+  const parent=path.dirname(here)
+  const profile=path.basename(path.dirname(parent))
+  const expected=path.join(host,'.gptmulti','sidebar',profile,key('none'),inbox)
+  if(!/^[a-z][a-z0-9-]{0,39}$/.test(profile)||path.relative(expected,here))
+    fail('RUN_FROM_GPTMULTI_ROOT')
+  const sub=path.join('.agents','skills','gptmulti')
+  const entry=path.join(here,sub)
+  if(!fs.lstatSync(entry,{throwIfNoEntry:false})?.isSymbolicLink()||
+     path.relative(path.join(host,sub),fs.realpathSync.native(entry))||
+     managedProject(parent).project!=='none'||!stat(path.join(here,'.git'))?.isDirectory())
+    fail('RUN_FROM_GPTMULTI_ROOT')
+  return here
+}
+
 function prepare(base,items) {
   const first=items[0]??{project:'none'}, parent=directory(base,key(first.project))
   const marker=path.join(parent,'project.json')
@@ -274,7 +291,7 @@ export function inspectProject(parent,run=orca) {
     const id=String(w.comment).split('/').at(-1)
     const codex=w.comment===refUrl({source:'codex',id})
     if(!uuid.test(id)||(!codex&&w.comment!==urlFor(id))||
-       (m.project!=='none'&&codex!==codexGroup(m.project)))fail('UNMANAGED_WORKSPACE')
+       (codexGroup(m.project)&&!codex))fail('UNMANAGED_WORKSPACE')
     const ref=codex?'codex:'+id:id
     if(seen.has(ref))fail('UNMANAGED_WORKSPACE')
     seen.add(ref)
@@ -287,7 +304,7 @@ export function inspectProject(parent,run=orca) {
       fail('UNMANAGED_WORKSPACE')
     return {id:w.id,name:safeName(w.displayName),path:dir}
   }).sort((a,b)=>a.path.localeCompare(b.path))
-  if(!seen.has(codexGroup(m.project)?'codex:'+m.first:m.first) || fs.readdirSync(parent).length!==workspaces.length+1)
+  if((!seen.has(m.first)&&!seen.has('codex:'+m.first)) || fs.readdirSync(parent).length!==workspaces.length+1)
     fail('INCOMPLETE_ORCA_LIST')
   return {repoId:repo.id,name:safeName(repo.displayName),path:main,hidden:repo.hiddenAt!=null,workspaces}
 }

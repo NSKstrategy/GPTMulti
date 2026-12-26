@@ -22,6 +22,7 @@ export const files = Object.freeze([
   'GUIDE.md',
   'LICENSE',
   'README.md',
+  'docs/openai-desktop.md',
   'tests/gptmulti.test.mjs',
   'tools/check-release.mjs',
 ])
