@@ -11,7 +11,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { spawnSync } from 'node:child_process'
 import { files, findings, verifySkill } from '../tools/check-release.mjs'
 import { installPaths, request, submit, observe, setupStep } from '../.agents/skills/gptmulti/scripts/cli.mjs'
-import { render, startPicker, lastSidebar } from '../.agents/skills/gptmulti/scripts/panel.mjs'
+import { render, startPicker, lastSidebar, historyPages } from '../.agents/skills/gptmulti/scripts/panel.mjs'
 import { register, selection } from '../.agents/skills/gptmulti/scripts/sidebar.mjs'
 import { taskManager } from '../.agents/skills/gptmulti/scripts/tasks.mjs'
 import { clean } from '../.agents/skills/gptmulti/scripts/clean.mjs'
@@ -590,6 +590,154 @@ test('picker treats title markup and replacement syntax as data and hides servic
   assert.equal(payload.rows[2].none,true)
   assert.equal(payload.live,false)
 })
+test('one sidebar request follows every batch and keeps stable numbers across filters',async()=>{
+  const q=request({...c,project:'all'},'sidebar',{},randomUUID())
+  const rows=Array.from({length:404},(_,i)=>({...row,id:randomUUID(),projectId:i<30?c.project:null,
+    status:i===403?'active':'idle',isUnread:i===201,updatedAt:1000-i}))
+  const batches=Array.from({length:9},(_,i)=>({threads:rows.slice(i*50,i*50+50),nextCursor:i===8?null:'next'+i}))
+  const projects=[{projectKind:'chatgpt',projectId:c.project,label:'Group'}]
+  const {calls,data}=await simulate(q,[{projects},...batches])
+  assert.equal(data.total,404)
+  assert.equal(data.batches,9)
+  assert.equal(data.nextCursor,null)
+  assert.equal(calls.filter(x=>x.tool==='list_projects').length,1)
+  assert.deepEqual(calls.slice(1).map(x=>x.arguments.cursor),[undefined,...batches.slice(0,-1).map(x=>x.nextCursor)])
+  assert.deepEqual(data.chats.map(x=>x.id),rows.map(x=>x.id))
+  const html=render({id:q.id,total:data.total,rows:data.chats},{live:true,lang:'ja'})
+  const payload=JSON.parse(html.split('id="payload" type="application/json">')[1].split('</script>')[0])
+  assert.equal(payload.total,404)
+  const fn=html.slice(html.indexOf('function windowOf('),html.indexOf('function changePage('))
+  const view=runInNewContext(fn+';windowOf')
+  assert.equal(view(payload.rows,0).last,50)
+  assert.equal(view(payload.rows,1).first,51)
+  const last=view(payload.rows,8)
+  assert.equal(last.items.length,4)
+  assert.equal(last.items[3].n,404)
+  assert.equal(last.count,9)
+  assert.equal(view(payload.rows.filter(x=>x.state==='active'),8).items[0].n,404)
+  assert.equal(view(payload.rows.filter(x=>x.unread),0).items[0].n,202)
+  assert.equal(view([],0).last,0)
+  assert(!html.includes(rows[403].id))
+})
+
+test('full sidebar accepts empty filtered batches but refuses incomplete or repeated evidence',async()=>{
+  const q=request({...c,project:'none'},'sidebar',{},randomUUID())
+  const p={projects:[]},a={threads:[row],nextCursor:'n'},b={threads:[{...row,projectId:null}],nextCursor:null}
+  const first=await simulate(q,[p,a,b])
+  assert.equal(first.data.total,1)
+  assert.equal(first.data.chats[0].project,'none')
+  assert.equal((await simulate(q,[p,a,a])).error,'CURSOR_LOOP')
+  assert.equal((await simulate(q,[p,a])).error,'MISSING_EVIDENCE')
+  assert.equal((await simulate(q,[p,{...b,nextCursor:'n'},b])).error,'DUPLICATE_THREAD')
+  assert.equal((await simulate(q,[p,a,b],calls=>calls[2].arguments.cursor='wrong')).error,'TOOL_MISMATCH')
+  assert.equal((await simulate(q,[p,{threads:[],nextCursor:null}])).data.total,0)
+  const legacy={...q}
+  delete legacy.full
+  assert.equal((await simulate(legacy,[p,a])).data.nextCursor,'n')
+  const many=Array.from({length:32},(_,i)=>({threads:[],nextCursor:'p'+i}))
+  assert.equal((await simulate(q,[p,...many,b])).data.total,1)
+})
+
+test('full picker opens a three-digit row and submits stable numbers from multiple pages',async t=>{
+  const rows=Array.from({length:404},()=>boardRows()[0])
+  rows[403]=boardRows()[2]
+  const p=await startPicker('test',n=>selection(rows,n),5000,10000,rows)
+  t.after(p.cancel)
+  const link=await fetch(p.url+'/chat/404',{redirect:'manual'})
+  assert.equal(link.status,302)
+  assert(link.headers.get('location').endsWith(rows[403].id))
+  const numbers=rows.slice(0,403).map((_,i)=>i+1)
+  const post=await fetch(p.url,{method:'POST',headers:{origin:new URL(p.url).origin,
+    'Content-Type':'application/json'},body:JSON.stringify({numbers,cancel:false})})
+  assert.equal((await post.json()).count,403)
+  assert.equal((await p.result).confirmed[402].id,rows[402].id)
+})
+
+test('history pages use verified cursors, cache back/forward and reset on refresh',async()=>{
+  const page=(count,cursor)=>({rows:Array(count),more:!!cursor,cursor})
+  const calls=[],build=board=>({board})
+  const pages=historyPages(page(50,'second'),async cursor=>{
+    calls.push(cursor)
+    return cursor==='second'?page(0,'third'):cursor==='third'?page(4,null):page(2,'fresh')
+  },build)
+  await assert.rejects(pages.move('previous'),/NO_PAGE/)
+  await pages.move('next')
+  assert.equal(pages.info().offset,50)
+  await pages.move('next')
+  assert.equal(pages.info().number,3)
+  assert.equal(pages.info().offset,50)
+  await assert.rejects(pages.move('next'),/NO_PAGE/)
+  await pages.move('previous')
+  await pages.move('next')
+  await pages.move('refresh')
+  assert.deepEqual(calls,['second','third',null])
+  assert.deepEqual(pages.info(),{number:1,offset:0,previous:false,scope:'all'})
+  const loop=historyPages({...page(2,'same'),continuation:true},async()=>page(2,'same'),build)
+  assert.equal(loop.info().number,null)
+  await assert.rejects(loop.move('next'),/CURSOR_LOOP/)
+  assert.equal(loop.current().board.cursor,'same')
+})
+
+test('paged picker binds rows to one visit, isolates actions and prevents overlapping loads',async t=>{
+  const registered=[],tracked=[],pending=Promise.withResolvers()
+  const board=(n,cursor)=>({n,rows:boardRows(),created:Date.now(),more:!!cursor,cursor})
+  const build=b=>({board:b,rows:b.rows,html:s=>JSON.stringify(s),
+    manager:{list:()=>[],change:d=>{tracked.push([b.n,d.n]);return []}},
+    apply:ns=>{registered.push([b.n,ns]);return ns}})
+  const started=Promise.withResolvers()
+  const pages=historyPages(board(1,'test'),cursor=>{started.resolve();return cursor?pending.promise:board(3)},build)
+  const a=pages.current()
+  const picker=await startPicker(a.html,a.apply,5000,20000,a.rows,a.manager,pages)
+  t.after(picker.cancel)
+  const get=async()=>await (await fetch(picker.url)).json()
+  const post=(s,d)=>fetch(picker.url,{method:'POST',headers:{
+    origin:new URL(picker.url).origin,'Content-Type':'application/json'},body:JSON.stringify({...d,pageKey:s.pageKey})})
+  const first=await get()
+  const next={navigate:'next'},add={cancel:false,numbers:[1]}
+  assert.equal((await post(first,{...next,cursor:'hostile'})).status,400)
+  assert.equal((await post(first,{navigate:'send'})).status,400)
+  const go=post(first,next)
+  await started.promise
+  assert.equal((await post(first,next)).status,409)
+  assert.equal((await post(first,add)).status,409)
+  pending.resolve(board(2))
+  assert.equal((await go).status,200)
+  const second=await get()
+  assert.equal(second.navigation.number,2)
+  assert.equal((await post(first,add)).status,409)
+  const open=s=>fetch(picker.url+'/chat/'+s.pageKey+'/3',{redirect:'manual'})
+  assert.equal((await open(first)).status,404)
+  assert.equal((await open(second)).headers.get('location'),['https:','','chatgpt.com','c',pages.current().rows[2].id].join('/'))
+  assert.equal((await post(second,{action:'track',n:3})).status,200)
+  assert.deepEqual(tracked,[[2,3]])
+  assert.equal((await post(second,add)).status,200)
+  assert.deepEqual(registered,[[2,[1]]])
+  await post(second,{navigate:'previous'})
+  const back=await get()
+  assert.equal(back.until,first.until)
+  assert.notEqual(back.pageKey,first.pageKey)
+  assert.equal((await post(first,add)).status,409)
+  await post(back,next)
+  assert.equal((await get()).state,'done')
+  await post(await get(),{navigate:'refresh'})
+  const fresh=await get()
+  assert.equal(fresh.state,'ready')
+  assert.equal(fresh.navigation.number,1)
+  assert.equal((await post(fresh,add)).status,200)
+  assert.deepEqual(registered,[[2,[1]],[3,[1]]])
+})
+
+test('picker pagination renders localized controls without exposing service cursors',()=>{
+  const rows=boardRows().map(r=>({...r,updatedAt:1000}))
+  for(const lang of ['ja','en','zh']){
+    const html=render({id:randomUUID(),rows,cursor:'opaque-private-cursor',more:true},{live:true,lang})
+    assert(!html.includes('opaque-private-cursor'))
+    assert(html.includes('id="paging"')&&html.includes('id="bottom"'))
+    assert(html.includes('最新に更新')&&html.includes('Refresh latest')&&html.includes('刷新到最新'))
+    assert.doesNotThrow(()=>new Function(html.split('<script>')[1].split('</script>')[0]))
+  }
+})
+
 test('loopback rejects cross-origin updates and handles one explicit local selection',async t=>{
   const events=[]
   const picker=await startPicker('local',n=>{events.push(n);return n},3000)

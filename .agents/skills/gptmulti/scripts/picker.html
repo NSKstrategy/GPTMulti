@@ -47,6 +47,15 @@ footer{justify-content:space-between;border-top:none}
 #feedback{font-weight:550}
 main:has(aside[hidden]){display:block}
 footer{position:sticky;bottom:0;background:var(--bg);border-top:1px solid var(--line);z-index:2}
+.paging{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:10px 14px;border-block-end:1px solid var(--line)}
+.paging strong{margin-inline-end:auto}
+.paging small{flex:1 0 100%;line-height:1.55}
+.paging button,.paging select{font:inherit;font-size:13px}
+.paging select{background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:7px;padding:6px}
+.paging .next:enabled{background:var(--blue);color:var(--bg);border-color:var(--blue)}
+.paging .refresh{color:var(--blue)}
+#pageMessage:not(:empty){padding:9px 14px;background:var(--soft);font-weight:600}
+.updated{display:block;margin-top:4px;font-size:12px;color:var(--sub)}
 #guide{margin:12px 14px 4px;padding:12px 14px;background:var(--soft);border-inline-start:3px solid var(--blue);border-radius:6px}
 #guide small{display:block;margin-top:4px}
 #tasks{margin:8px 14px 14px}
@@ -72,6 +81,8 @@ td:not(:first-child) .open{display:block;padding-inline:0;width:fit-content}
 <header><strong>GPTMulti</strong><span id="heading"></span><small id="stamp"></small></header>
 <section id="session" hidden><div><strong id="until"></strong><small id="hint"></small></div>
 <button id="back"></button><button id="phrase"></button></section>
+<section class="paging" id="paging" hidden></section>
+<div id="pageMessage" role="status"></div>
 <section id="guide" hidden><strong id="advice"></strong><small id="steps"></small></section>
 <nav id="filters"></nav>
 <div id="toast" role="status"></div>
@@ -84,6 +95,7 @@ td:not(:first-child) .open{display:block;padding-inline:0;width:fit-content}
 <thead><tr id="labels"></tr></thead><tbody id="list"></tbody>
 </table>
 <div id="empty"></div><small id="more"></small>
+<div class="paging" id="bottom" hidden></div>
 </section>
 </main>
 <footer><strong id="count" aria-live="polite"></strong><div class="actions"><button id="close" hidden></button><button id="add" disabled></button></div>
@@ -94,6 +106,15 @@ td:not(:first-child) .open{display:block;padding-inline:0;width:fit-content}
 'use strict'
 const dictionaries={
  ja:{
+   prev:'前へ',next:'次へ',latest:'最新に更新',page:'{n}ページ目',continued:'履歴の続き',lastPage:'最終ページ',
+   range:'{a}〜{b}件目',size:'{n}件',scopeAll:'ChatGPTの履歴（未所属を含む）',scopeProject:'指定プロジェクトの履歴',scopeNone:'未所属の履歴',scopeSingle:'指定チャット',
+   recent:'更新日時の新しい順',history:'ChatGPTの取得順',updated:'更新',
+   total:'全{total}件中 {a}〜{b}件を表示',filtered:'全{total}件 · {filter} {hits}件中 {a}〜{b}件を表示',pages:'{page} / {pages} ページ',jump:'表示ページ',
+   fullBasis:'{order}で全件取得済み。番号は取得順です。絞り込みは全件が対象です。ページごとにプロジェクト別にまとめ、チェックはページを移っても残ります。',
+   basis:'{order}で最大50件ずつ取得。番号は取得順です。ページ内で左ペインに追加できるものを先にし、プロジェクト別に表示します。絞り込みはこのページのみです。',
+   limited:'履歴を50件ずつ取得し、設定に合うものだけを表示します。該当がなくても次のページに続く場合があります。',
+   busyPage:'全件を取得しています…',pageError:'ページを取得できませんでした。現在の一覧を残しています。Orcaで「GPTMulti 状態確認」と依頼してください。',
+   discard:'最新に更新すると未登録のチェックが外れます。更新しますか？',expiredView:'表示期限が終了しました。Orcaで「GPTMulti 一覧更新」と入力してください。',
    tasks:'継続タスク',taskCmd:'GPTMulti 継続タスク',track:'ここで管理',tracked:'管理中',quick:'左に追加',open:'ChatGPTで開く',
    hintTask:'未所属でも「ここで管理」で継続タスクに残せます。',moveTask:'ChatGPTのプロジェクトに入れると、Orcaの左ペインに追加できます。',
    steps:'チャットの「…」→「プロジェクトに移動」→ 移動先を選択 → Orcaで「GPTMulti 一覧更新」。プロンプト送信には別途、対象に合う設定が必要です。',
@@ -111,6 +132,15 @@ const dictionaries={
    demo:'操作見本・登録なし',add:'Orcaの左ペインに追加',close:'中止',pending:'登録を照合中…',done:'登録を確認しました',failure:'結果を確認できません。再操作の前にOrcaの登録状況を確認してください。',cancelled:'中止しました',request:'GPTMulti 左ペインに追加'
  },
  en:{
+   prev:'Previous',next:'Next',latest:'Refresh latest',page:'Page {n}',continued:'History continued',lastPage:'Last page',
+   range:'{a}–{b}',size:'{n} chats',scopeAll:'ChatGPT history including unassigned chats',scopeProject:'Selected project',scopeNone:'Unassigned chats',scopeSingle:'Selected chat',
+   recent:'most recently updated first',history:'ChatGPT history order',updated:'Updated',
+   total:'Showing {a}–{b} of {total}',filtered:'{total} total · {filter}: {a}–{b} of {hits}',pages:'Page {page} of {pages}',jump:'Go to page',
+   fullBasis:'All chats loaded, {order}. Numbers follow retrieval order. Filters cover all chats. Pages group chats by project and retain selections.',
+   basis:'Up to 50 at a time, {order}. Numbers show retrieval order. Each page groups chats by project, with eligible chats first. Filters apply to this page only.',
+   limited:'Each batch of 50 is filtered by your settings. An empty page may still have a next page.',
+   busyPage:'Loading all chats…',pageError:'Could not load the page. The current list is unchanged. Ask Orca for “GPTMulti status”.',
+   discard:'Refreshing clears unsubmitted selections. Continue?',expiredView:'View expired. Ask Orca for “GPTMulti refresh picker”.',
    tasks:'Follow-ups',taskCmd:'GPTMulti follow-ups',track:'Track here',tracked:'Tracked',quick:'Add to sidebar',open:'Open in ChatGPT',
    hintTask:'Use Track here to keep a chat without a project in Follow-ups.',moveTask:'Move the chat to a ChatGPT project to add it to the Orca sidebar.',
    steps:'In the chat menu choose Move to project, select a project, then ask Orca for “GPTMulti refresh picker”. Sending requires a matching profile.',
@@ -128,6 +158,15 @@ const dictionaries={
    demo:'Preview only',add:'Add to Orca sidebar',close:'Cancel',pending:'Verifying…',done:'Registration verified',failure:'Could not confirm registration. Check Orca before trying again.',cancelled:'Cancelled',request:'GPTMulti add to sidebar'
  },
  zh:{
+   prev:'上一页',next:'下一页',latest:'刷新到最新',page:'第 {n} 页',continued:'历史记录续页',lastPage:'最后一页',
+   range:'第 {a}–{b} 条',size:'{n} 条',scopeAll:'ChatGPT 历史记录（含未归属聊天）',scopeProject:'指定项目',scopeNone:'未归属聊天',scopeSingle:'指定聊天',
+   recent:'更新时间从新到旧',history:'ChatGPT 返回的顺序',updated:'更新',
+   total:'共 {total} 条，显示第 {a}–{b} 条',filtered:'共 {total} 条 · {filter} {hits} 条，显示第 {a}–{b} 条',pages:'第 {page} / {pages} 页',jump:'跳转到页面',
+   fullBasis:'已按{order}加载全部记录。编号为获取顺序。筛选适用于全部记录。每页按项目分组，翻页时保留选择。',
+   basis:'按{order}每次获取最多 50 条。编号表示获取顺序。每页优先列出可添加的聊天，按项目分组。筛选仅适用于当前页。',
+   limited:'每次获取 50 条，再按设置筛选。即使当前页为空也可能有下一页。',
+   busyPage:'正在获取全部记录…',pageError:'无法获取新页面，已保留当前列表。请在 Orca 中检查 GPTMulti 状态。',
+   discard:'刷新后将清除尚未提交的选择。继续吗？',expiredView:'页面已过期。请在 Orca 中输入“GPTMulti 刷新列表”。',
    tasks:'跟进任务',taskCmd:'GPTMulti 跟进任务',track:'在此管理',tracked:'管理中',quick:'加入侧边栏',open:'在 ChatGPT 中打开',
    hintTask:'未加入项目的聊天也可以通过“在此管理”加入跟进任务。',moveTask:'将聊天移入 ChatGPT 项目后，即可加入 Orca 侧边栏。',
    steps:'在聊天菜单中选择“移至项目”，选定目标后在 Orca 中输入“GPTMulti 刷新列表”。发送消息需要相应的配置。',
@@ -160,6 +199,84 @@ const put=(parent,tag,text,css='')=>{
 const selected=new Set()
 const session=cfg.live&&cfg.session
 let tasks=session?.tasks||[],busy=false
+const nav=session?.navigation
+const complete=Number.isSafeInteger(cfg.total)&&cfg.total===cfg.rows.length
+let pageIndex=0
+// Slice only after filtering. Never use a position within the slice as a chat number.
+function windowOf(rows,index){
+ const count=Math.max(1,Math.ceil(rows.length/50))
+ const page=Math.max(0,Math.min(index,count-1))
+ const offset=page*50
+ const items=rows.slice(offset,offset+50)
+ return {page,count,items,first:rows.length?offset+1:0,last:offset+items.length,hits:rows.length}
+}
+function changePage(index){
+ if(busy)return
+ pageIndex=index
+ paint()
+ window.scrollTo(0,0)
+}
+const postBody=data=>JSON.stringify({...data,pageKey:session?.pageKey})
+const timeOf=r=>r.updatedAt>0?new Date(r.updatedAt<1e11?r.updatedAt*1000:r.updatedAt):null
+const formatTime=new Intl.DateTimeFormat(document.documentElement.lang,{dateStyle:'short',timeStyle:'short'})
+function drawPages(view){
+ if(!nav&&!complete)return
+ if(complete&&!view)view=windowOf(cfg.rows.filter(r=>matches(r,mode)),pageIndex)
+ const scope={all:tr.scopeAll,none:tr.scopeNone,project:tr.scopeProject,single:tr.scopeSingle}[nav?.scope]
+ const n=cfg.rows.length
+ const range=complete?(mode==='all'?tr.total:tr.filtered)
+   .replace('{total}',n).replace('{hits}',view.hits).replace('{filter}',tr[mode])
+   .replace('{a}',view.first).replace('{b}',view.last):
+   n&&nav.offset!==null?tr.range.replace('{a}',nav.offset+1).replace('{b}',nav.offset+n):tr.size.replace('{n}',n)
+ const page=complete?'':nav.number?tr.page.replace('{n}',nav.number):tr.continued
+ const recent=n>1&&cfg.rows.every((r,i)=>Number.isFinite(timeOf(r)?.getTime())&&(!i||timeOf(r)<=timeOf(cfg.rows[i-1])))
+ for(const id of ['paging','bottom']){
+   const bar=el(id)
+   bar.replaceChildren()
+   put(bar,'strong',[id==='paging'?scope:'',page,range,complete||cfg.more?'':tr.lastPage].filter(Boolean).join(' · '))
+   const controls=[['previous',tr.prev,complete?view.page===0:!nav.previous],
+     ['next',tr.next,complete?view.page+1>=view.count:!cfg.more]]
+   if(nav)controls.push(['refresh',tr.latest,Date.now()>=session.viewUntil])
+   for(const [action,title,disabled] of controls){
+     if(complete&&action==='next'){
+       const pages=put(bar,'select')
+       pages.setAttribute('aria-label',tr.jump)
+       for(let i=0;i<view.count;i++){
+         const opt=put(pages,'option',tr.pages.replace('{page}',i+1).replace('{pages}',view.count))
+         opt.selected=i===view.page
+       }
+       pages.disabled=busy||view.count===1||session?.state==='pending'
+       pages.onchange=()=>changePage(pages.selectedIndex)
+     }
+     const button=put(bar,'button',title,action)
+     button.disabled=disabled||busy||session?.state==='pending'
+     button.onclick=()=>complete&&action!=='refresh'?changePage(view.page+(action==='next'?1:-1)):navigate(action)
+   }
+   const desc=complete?tr.fullBasis:['none','single'].includes(nav.scope)?tr.limited:tr.basis
+   if(id==='paging')put(bar,'small',desc.replace('{order}',recent?tr.recent:tr.history))
+ }
+}
+async function navigate(direction){
+ if(busy||!nav||session.state==='pending')return
+ if(!locked&&selected.size&&!window.confirm(tr.discard))return
+ busy=true
+ const msg=el('pageMessage')
+ msg.textContent=tr.busyPage
+ window.scrollTo(0,0)
+ for(const id of ['board','filters','session','tasks'])el(id).inert=true
+ drawPages()
+ try{
+   const res=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'application/json'},body:postBody({navigate:direction})})
+   if(!res.ok||!(await res.json()).ok)throw Error()
+   try{sessionStorage.removeItem(storageKey)}catch{}
+   location.reload()
+ }catch{
+   busy=false
+   for(const id of ['board','filters','session','tasks'])el(id).inert=false
+   msg.textContent=Date.now()>=session.viewUntil?tr.expiredView:tr.pageError
+   drawPages()
+ }
+}
 const tracking=Array.isArray(session?.tasks)
 const filters=cfg.tasksOnly?['tasks']:['all','active','unread','picked',...(tracking?['none','tasks']:[])]
 let mode=cfg.tasksOnly?'tasks':cfg.running?'active':'all',locked=false
@@ -168,7 +285,7 @@ const remember=()=>{
  if(!session)return
  try{
    if(locked)sessionStorage.removeItem(storageKey)
-   else sessionStorage.setItem(storageKey,JSON.stringify({mode,numbers:[...selected]}))
+   else sessionStorage.setItem(storageKey,JSON.stringify({mode,pageIndex,numbers:[...selected]}))
  }catch{}
 }
 if(session){
@@ -177,6 +294,7 @@ if(session){
    const previous=JSON.parse(sessionStorage.getItem(storageKey))
    if(!locked&&previous){
      if(filters.includes(previous.mode))mode=previous.mode
+     if(complete&&Number.isSafeInteger(previous.pageIndex))pageIndex=previous.pageIndex
      for(const r of cfg.rows)if(r.allowed&&previous.numbers.includes(r.n))selected.add(r.n)
    }
  }catch{}
@@ -196,7 +314,7 @@ el('advice').textContent=(tracking?tr.hintTask+' ':'')+tr.moveTask
 el('steps').textContent=tr.steps
 el('preview').textContent=tr.preview
 el('stamp').textContent=cfg.demo?tr.demo:new Date(cfg.created).toLocaleString(document.documentElement.lang)
-el('more').textContent=cfg.more?tr.more:''
+el('more').textContent=cfg.more&&!nav?tr.more:''
 el('note').textContent=cfg.demo?tr.demo:cfg.live?tr.note:tr.inline
 el('choice').setAttribute('aria-label',tr.choice)
 el('close').hidden=el('add').hidden=!cfg.live
@@ -205,7 +323,7 @@ el('add').textContent=tr.add
 for(const k of ['check','project','title','status'])put(el('labels'),'th',tr[k]).scope='col'
 const buttons=filters.map(f=>{
  const b=put(el('filters'),'button')
- b.onclick=()=>{mode=f;el('toast').textContent='';paint()}
+ b.onclick=()=>{mode=f;pageIndex=0;el('toast').textContent='';paint()}
  return b
 })
 function openChat(parent,suffix){
@@ -221,7 +339,7 @@ async function updateTask(action,item){
  const toast=el('toast')
  toast.textContent=tr.pending
  try{
-   const res=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})
+   const res=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'application/json'},body:postBody(data)})
    const result=await res.json()
    if(!res.ok||!result.ok||!Array.isArray(result.tasks))throw Error()
    tasks=result.tasks
@@ -277,6 +395,11 @@ function summary(){
 }
 function paint(){
  const trackingView=mode==='tasks'
+ const filtered=cfg.rows.filter(r=>matches(r,mode))
+ const view=complete?windowOf(filtered,pageIndex):null
+ if(view)pageIndex=view.page
+ el('paging').hidden=el('bottom').hidden=(!nav&&!complete)||trackingView
+ if(!trackingView)drawPages(view)
  el('board').hidden=trackingView
  el('tasks').hidden=!trackingView
  el('guide').hidden=trackingView||!cfg.rows.some(r=>r.none)
@@ -285,19 +408,21 @@ function paint(){
  if(trackingView)drawTasks()
  const list=el('list')
  list.replaceChildren()
- const ordered=cfg.rows.filter(r=>matches(r,mode)).sort((a,b)=>Number(b.allowed)-Number(a.allowed))
+ const ordered=(view?view.items:filtered).sort((a,b)=>Number(b.allowed)-Number(a.allowed))
  for(const items of group(ordered)){
    for(const r of items){
      const row=put(list,'tr'),label=put(put(row,'td'),'label'),box=put(label,'input')
      box.type='checkbox'
-     box.setAttribute('aria-label',tr.check+' '+r.n+' '+projectName(r)+' '+(r.title||tr.noTitle))
+     box.setAttribute('aria-label',tr.check+' '+((nav?.offset||0)+r.n)+' '+projectName(r)+' '+(r.title||tr.noTitle))
      box.checked=selected.has(r.n)
      box.disabled=locked||!r.allowed
      row.classList.toggle('chosen',box.checked)
      const project=put(row,'td',projectName(r))
      const name=put(row,'td')
-     put(name,'span',r.n,'num')
+     put(name,'span',(nav?.offset||0)+r.n,'num')
      put(name,'span',r.title||tr.noTitle)
+     const updated=timeOf(r)
+     if(Number.isFinite(updated?.getTime()))put(name,'small',tr.updated+' '+formatTime.format(updated),'updated')
      const status=put(row,'td')
      put(status,'div',tr[r.state]||tr.unknown,'badge '+r.state)
      if(r.unread){put(status,'br');put(status,'div',tr.unread,'badge unread')}
@@ -306,7 +431,7 @@ function paint(){
        reason.id='reason-'+r.n
        box.setAttribute('aria-describedby',reason.id)
        if(r.canOpen){
-         openChat(name,'/chat/'+r.n)
+         openChat(name,'/chat/'+(nav?session.pageKey+'/':'')+r.n)
          if(tracking){
            const known=tasks.find(t=>t.n===r.n)
            label.hidden=true
@@ -358,7 +483,11 @@ function showSession(){
  el('back').hidden=cfg.tasksOnly
  el('session').hidden=false
  el('back').textContent=tr.back
- el('back').onclick=()=>{mode='all';paint();window.scrollTo(0,0)}
+ el('back').onclick=()=>{mode='all';pageIndex=0;paint();window.scrollTo(0,0)}
+ if(nav&&now>=session.viewUntil){
+   el('pageMessage').textContent=tr.expiredView
+   drawPages()
+ }
  el('until').textContent=locked?
     (tr[session.state]||tr.expired)+(session.state==='done'?' · '+session.count:'')+'　'+tr.readOnly:
     tr.until+' '+clock(session.until)+tr.end
@@ -382,7 +511,7 @@ async function submit(cancel){
  paint()
  try{
    const numbers=cancel?[]:cfg.rows.filter(row=>selected.has(row.n)).map(row=>row.n)
-   const r=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cancel,numbers})})
+   const r=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'application/json'},body:postBody({cancel,numbers})})
    const data=await r.json()
    if(session){
      session.state=data.ok?(cancel?'cancelled':'done'):data.error==='PICKER_CLOSED'?'expired':'failure'
@@ -404,7 +533,7 @@ if(session){
  window.addEventListener('pageshow',showSession)
  window.addEventListener('pagehide',event=>{
    if(!event.persisted)fetch(location.pathname,{method:'POST',headers:{'Content-Type':'application/json'},
-     body:JSON.stringify({leave:true,view:session.view}),keepalive:true}).catch(()=>{})
+     body:postBody({leave:true,view:session.view}),keepalive:true}).catch(()=>{})
  })
 }
 paint()

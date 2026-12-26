@@ -130,6 +130,8 @@ function saveProfile(c,status,configPath) {
 
 export function request(c,op,v,id,timeout) {
   const q = {id,op,project:c.project,only:c.only}
+  // Mark new requests explicitly so old single-page evidence still replays as recorded.
+  if(op==='sidebar'&&v.cursor===undefined)q.full=true
   if (['chats','sidebar'].includes(op) && v.cursor !== undefined) q.cursor = checked(v.cursor,/^[a-zA-Z0-9_=+./:-]{1,4096}$/)
   if (op === 'resolve' || v.title !== undefined) q.title = checked(v.title,/^[^\0\r\n]{1,500}$/)
   if (op === 'read' || op === 'send') {
@@ -186,6 +188,7 @@ export async function observe(db,c,r,until,reader=new Reader(c,r)) {
       if (proof.relayDone) state = data ? 'completed' : 'failed'
       else if (expired) state = 'timeout'
       if (state === 'completed' && !data) fail('EVIDENCE_MISSING',id)
+      if (r.op==='sidebar' && data) base.continuation=!!reader.trace?.q?.cursor
       if (proof.relayDone || expired) db.update(id,state,proof,error)
       return {...base,state,proof,error,untrustedData:data}
     }

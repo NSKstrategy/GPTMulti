@@ -4,7 +4,8 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { randomUUID,randomBytes } from 'node:crypto'
 import { parseArgs } from 'node:util'
-import { spawnSync } from 'node:child_process'
+import { spawnSync,execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { DatabaseSync } from 'node:sqlite'
 import { fail,readConfig } from './local.mjs'
 import { uuid } from './protocol.mjs'
@@ -34,7 +35,7 @@ export function lastSidebar(workspace,profile){
 function snapshot(profile,id,allowPast=false){
   if (!uuid.test(id) || !/^[a-z][a-z0-9-]{0,39}$/.test(profile)) fail('INVALID_REFERENCE')
   const r=spawnSync(process.execPath,[path.join(import.meta.dirname,'cli.mjs'),'result','--profile',profile,'--id',id],
-    {windowsHide:true,encoding:'utf8',maxBuffer:2*1024*1024,timeout:30000})
+    {windowsHide:true,encoding:'utf8',maxBuffer:16*1024*1024,timeout:30000})
   let result
   try {result=JSON.parse(r.stdout)} catch {fail('RESULT_UNAVAILABLE')}
   if (r.status!==0 || result.op!=='sidebar' || result.state!=='completed' ||
@@ -42,33 +43,103 @@ function snapshot(profile,id,allowPast=false){
       !Array.isArray(result.untrustedData?.chats)) fail('VERIFIED_SIDEBAR_REQUIRED')
   if (!Number.isSafeInteger(result.created) || (!allowPast && Date.now()-result.created>=age) ||
       result.created>Date.now()) fail('REFRESH_LIST')
-  return {id,created:result.created,rows:result.untrustedData.chats,more:!!result.untrustedData.nextCursor}
+  const {chats:rows,nextCursor:cursor,total}=result.untrustedData
+  if(total!==undefined&&(total!==rows.length||cursor!==null||result.continuation))fail('INCOMPLETE_PAGE')
+  return {id,created:result.created,rows,total,more:!!cursor,cursor,continuation:result.continuation===true}
+}
+
+// Navigation accepts a direction only. Cursors, scope, verified snapshots and
+// page-specific action handlers never come from the browser.
+export function historyPages(initial,load,build,scope='all'){
+  let index=0,pages=[build(initial)]
+  const current=()=>pages[index]
+  function info(){
+    const standalone=pages[0].board.continuation
+    return {previous:index>0,number:standalone?null:index+1,scope,
+      offset:standalone?null:pages.slice(0,index).reduce((n,p)=>n+p.board.rows.length,0)}
+  }
+  async function move(direction){
+    if(direction==='previous'&&index>0)return pages[--index]
+    if(direction==='refresh'){
+      const first=build(await load(null))
+      pages=[first]
+      index=0
+      return first
+    }
+    if(direction!=='next'||!current().board.more)fail('NO_PAGE')
+    if(!pages[index+1]){
+      const cursor=current().board.cursor
+      if(typeof cursor!=='string'||!/^[a-zA-Z0-9_=+./:-]{1,4096}$/.test(cursor))fail('INVALID_CURSOR')
+      const next=await load(cursor)
+      if(next.cursor&&pages.some(p=>p.board.cursor===next.cursor))fail('CURSOR_LOOP')
+      pages.push(build(next))
+    }
+    return pages[++index]
+  }
+  return {current,info,move}
+}
+
+function pageLoader(profile,config){
+  const check=()=>{
+    const actual=readConfig(path.join(root,'.gptmulti',profile+'.json'),profile)
+    if(JSON.stringify(actual)!==JSON.stringify(config))fail('PROFILE_CHANGED')
+  }
+  return async cursor=>{
+    check()
+    const id=randomUUID()
+    const args=[path.join(import.meta.dirname,'cli.mjs'),'sidebar','--profile',profile,'--id',id]
+    if(cursor)args.push('--cursor='+cursor)
+    // The normal CLI handles relay readiness, locking, request proof and scope.
+    let output
+    try{
+      output=await promisify(execFile)(process.execPath,args,{windowsHide:true,
+        maxBuffer:16*1024*1024,timeout:((config.timeout||120)+45)*1000})
+    }catch(e){output=e}
+    let value
+    try{value=JSON.parse(output.stdout)}catch{fail('PAGE_UNAVAILABLE')}
+    if(value.state!=='completed'||value.id!==id)fail(value.error||'PAGE_UNAVAILABLE')
+    check()
+    return snapshot(profile,id)
+  }
 }
 
 export function render(board,{lang,live=false,demo=false,running=false,session}={}) {
-  const data={lang,live,demo,running,session,tasksOnly:!!board.tasksOnly,id:board.id,created:board.created,more:board.more,rows:[]}
+  const data={lang,live,demo,running,session,tasksOnly:!!board.tasksOnly,id:board.id,created:board.created,more:board.more,total:board.total,rows:[]}
   const groups=new Map()
   for(const [index,r] of board.rows.entries()){
     if(!groups.has(r.project))groups.set(r.project,groups.size+1)
     const state=['active','idle','notLoaded'].includes(r.state)?r.state:'unknown'
     data.rows.push({n:index+1,group:groups.get(r.project),projectTitle:String(r.projectTitle||''),
-      title:String(r.title||''),state,unread:r.unread===true,none:r.project==='none',allowed:selectable(r),
+      title:String(r.title||''),updatedAt:Number.isFinite(r.updatedAt)?r.updatedAt:null,state,unread:r.unread===true,none:r.project==='none',allowed:selectable(r),
       canOpen:live&&r.project==='none'&&typeof r.id==='string'&&uuid.test(r.id)})
   }
   const payload=JSON.stringify(data).replaceAll('<','\\u003c')
   const page=fs.readFileSync(path.join(import.meta.dirname,'picker.html'),'utf8')
     .replace('__PAYLOAD__',()=>payload)
-  if(Buffer.byteLength(page)>=512*1024)fail('PANEL_TOO_LARGE')
+  if(Buffer.byteLength(page)>=(live?16*1024*1024:512*1024))fail('PANEL_TOO_LARGE')
   return page
 }
 
 // Only the interactive renderer keeps a read-only page available after the
 // single submission. Neither GET nor reload renews the write deadline.
-export async function startPicker(html,apply,ttl=10*60*1000,viewMs=age,rows=[],manager=null){
+export async function startPicker(html,apply,ttl=10*60*1000,viewMs=age,rows=[],manager=null,pages=null){
   const route='/'+randomBytes(24).toString('hex')
   const reloadable=typeof html==='function'
-  const opened=Date.now(),until=opened+Math.max(0,Math.min(ttl,viewMs))
-  const session={until,viewUntil:opened+viewMs,state:'ready',count:0,view:0}
+  const opened=Date.now(),viewUntil=opened+viewMs
+  let until=opened+Math.max(0,Math.min(ttl,viewMs)),moving=false
+  let session={until,viewUntil,state:'ready',count:0,view:0}
+  function activate(page){
+    if(!page.session)page.session={until:Math.min(Date.now()+10*60*1000,page.board.created+age,viewUntil),
+      viewUntil,state:'ready',count:0,view:0}
+    session=page.session
+    session.navigation=pages.info()
+    session.pageKey=randomUUID()
+    ;({html,apply,rows,manager}=page)
+    until=session.until
+    used=session.state!=='ready'
+    clearTimeout(timer)
+    if(!used)timer=setTimeout(expire,Math.max(0,until-Date.now()))
+  }
   let finish,used=false,closed=false,timer,endTimer,leaveTimer
   const result=new Promise(resolve=>{finish=resolve})
   function stop(){
@@ -103,9 +174,10 @@ export async function startPicker(html,apply,ttl=10*60*1000,viewMs=age,rows=[],m
       }catch{return reply(404,'{}')}
     }
     // Only a verified, unassigned row can open a chat. No URL or ID from the page.
-    if(req.method==='GET' && req.url.startsWith(route+'/chat/')){
-      const n=req.url.slice(route.length+6)
-      const row=/^[1-9]\d?$/.test(n)?rows[Number(n)-1]:null
+    const chatPath=route+'/chat/'+(pages?session.pageKey+'/':'')
+    if(req.method==='GET' && req.url.startsWith(chatPath)){
+      const n=req.url.slice(chatPath.length)
+      const row=/^[1-9]\d{0,8}$/.test(n)?rows[Number(n)-1]:null
       if(row?.project!=='none'||typeof row.id!=='string'||!uuid.test(row.id))return reply(404,'{}')
       res.writeHead(302,{Location:urlFor(row.id),'Cache-Control':'no-store','Referrer-Policy':'no-referrer'})
       return res.end()
@@ -127,9 +199,26 @@ export async function startPicker(html,apply,ttl=10*60*1000,viewMs=age,rows=[],m
       let text=''
       for await (const chunk of req) {
         text+=chunk
-        if(text.length>1024)return reply(413,'{}')
+        if(text.length>Math.max(1024,rows.length*10+256))return reply(413,'{}')
       }
       body=JSON.parse(text)
+      if(!body||typeof body!=='object')return reply(400,'{}')
+      if(pages&&body.pageKey!==session.pageKey)return reply(409,JSON.stringify({error:'PAGE_CHANGED'}))
+      if(moving||session.state==='pending')return reply(409,JSON.stringify({error:'PAGE_BUSY'}))
+      if(body.navigate!==undefined){
+        if(!pages||!['next','previous','refresh'].includes(body.navigate)||
+           Object.keys(body).length!==2)return reply(400,'{}')
+        if(closed||Date.now()>=viewUntil)return reply(409,'{}')
+        moving=true
+        clearTimeout(leaveTimer)
+        try{
+          const page=await pages.move(body.navigate)
+          if(closed)return reply(409,'{}')
+          activate(page)
+          return reply(200,JSON.stringify({ok:true}))
+        }catch(e){return reply(409,JSON.stringify({error:errorCode(e)}))}
+        finally{moving=false}
+      }
       if(reloadable && body.leave===true && body.view===session.view){
         // A tab refresh also sends pagehide. A following GET cancels shutdown.
         clearTimeout(leaveTimer)
@@ -168,7 +257,8 @@ export async function startPicker(html,apply,ttl=10*60*1000,viewMs=age,rows=[],m
   await once(server,'listening')
   const host='127.0.0.1:'+server.address().port,origin='http://'+host
   if(reloadable)endTimer=setTimeout(stop,viewMs)
-  timer=setTimeout(expire,Math.max(0,until-Date.now()))
+  if(pages)activate(pages.current())
+  else timer=setTimeout(expire,Math.max(0,until-Date.now()))
   return {url:origin+route,result,cancel:stop}
 }
 
@@ -201,22 +291,30 @@ async function main(){
   if(v['list-tasks'])return {profile:v.profile,untrustedData:taskManager(root,v.profile).list()}
   if(v.reopen && v.id===undefined)v.id=lastSidebar(root,v.profile)
   const board=v.tasks?{id:randomUUID(),created:Date.now(),rows:[],tasksOnly:true}:snapshot(v.profile,v.id,v.reopen===true)
-  const verify=()=>{
-    if(v.tasks||JSON.stringify(snapshot(v.profile,v.id))!==JSON.stringify(board))fail('REFRESH_LIST')
-  }
-  const apply=numbers=>{
-    selection(board.rows,numbers)
-    verify()
-    return register(root,v.profile,board.rows,numbers)
+  function build(page){
+    const verify=()=>{
+      if(v.tasks||JSON.stringify(snapshot(v.profile,page.id))!==JSON.stringify(page))fail('REFRESH_LIST')
+    }
+    return {board:page,rows:page.rows,manager:taskManager(root,v.profile,page.rows,verify),
+      html:session=>render(page,{lang:v.lang,live:true,running:v.running,session}),
+      apply:numbers=>{
+        selection(page.rows,numbers)
+        verify()
+        return register(root,v.profile,page.rows,numbers)
+      }}
   }
   if (v.add!==undefined){
-    if(!/^[1-9]\d?(,[1-9]\d?)*$/.test(v.add))fail('INVALID_SELECTION')
-    return {ok:true,confirmed:apply(v.add.split(',').map(Number))}
+    if(!/^[1-9]\d{0,8}(,[1-9]\d{0,8})*$/.test(v.add))fail('INVALID_SELECTION')
+    return {ok:true,confirmed:build(board).apply(v.add.split(',').map(Number))}
   }
   if(v.inline)return savePreview(render(board,{lang:v.lang,running:v.running}),false)
   const remaining=board.created+age-Date.now()
-  const picker=await startPicker(session=>render(board,{lang:v.lang,live:true,running:v.running,session}),
-    apply,Math.min(10*60*1000,remaining),age,board.rows,taskManager(root,v.profile,board.rows,verify))
+  const config=readConfig(path.join(root,'.gptmulti',v.profile+'.json'),v.profile)
+  const scope=config.only?'single':config.project==='all'?'all':config.project==='none'?'none':'project'
+  const pages=v.tasks?null:historyPages(board,pageLoader(v.profile,config),build,scope)
+  const first=pages?pages.current():build(board)
+  const picker=await startPicker(first.html,first.apply,Math.min(10*60*1000,remaining),age,
+    first.rows,first.manager,pages)
   try{
     orca(['tab','create','--url',picker.url,'--focus'])
     console.error('PICKER_OPEN '+board.id)

@@ -13,8 +13,10 @@ async function directory(q, call) {
     return { projects: projects.filter(p => p.projectKind === 'chatgpt')
       .map(p => ({ id: p.projectId, title: p.label })) }
   }
-  // Collect just the names needed for this page. Do not pass previews to the UI.
+  // Share one project lookup across all history batches. Never return previews.
   const sidebar = q.op === 'sidebar'
+  const full = sidebar && q.full === true
+  if (full && q.cursor !== undefined) throw Error('INVALID_CURSOR')
   const labels = new Map()
   if (sidebar) {
     const { projects } = await call('list_projects', {})
@@ -24,7 +26,7 @@ async function directory(q, call) {
   let cursor = q.cursor
   const hits = new Map()
   const seen = new Set()
-  for (let i = 0; i < 30; i++) {
+  for (let i = 0; full || i < 30; i++) {
     const args = { mode: 'history', source: 'chatgpt', limit: 50 }
     if (q.project !== 'none' && q.project !== 'all') args.projectId = q.project
     if (cursor) args.cursor = cursor
@@ -50,7 +52,9 @@ async function directory(q, call) {
         }
       } else hits.set(t.id, row)
     }
-    if (q.op === 'chats' || sidebar) return { chats: [...hits.values()], nextCursor }
+    if (full && nextCursor === null)
+      return { chats: [...hits.values()], nextCursor:null, total:hits.size, batches:i+1 }
+    if (q.op === 'chats' || (sidebar && !full)) return { chats: [...hits.values()], nextCursor }
     if (nextCursor === null) {
       if (q.chat) throw Error('OUT_OF_SCOPE')
       const matches = [...hits.values()]
