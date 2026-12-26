@@ -16,6 +16,7 @@ export const files = Object.freeze([
   '.agents/skills/gptmulti/scripts/panel.mjs',
   '.agents/skills/gptmulti/scripts/picker.html',
   '.agents/skills/gptmulti/scripts/sidebar.mjs',
+  '.agents/skills/gptmulti/scripts/tasks.mjs',
   '.gitignore',
   'AGENTS.md',
   'GUIDE.md',

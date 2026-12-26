@@ -9,7 +9,7 @@ const normalize = p => path.normalize(path.resolve(p)).toLowerCase()
 const same = (a,b) => typeof a==='string' && normalize(a)===normalize(b)
 const safeName = value => Array.from(String(value??'').replace(/[\p{Cc}\p{Cf}]/gu,' ')
   .replace(/\s+/g,' ').trim()).slice(0,100).join('')
-const urlFor = id => ['https:','','chatgpt.com','c',id].join('/')
+export const urlFor = id => ['https:','','chatgpt.com','c',id].join('/')
 
 export function selectable(row) {
   return uuid.test(row.id) && projectId.test(row.project) && !!safeName(row.title) &&

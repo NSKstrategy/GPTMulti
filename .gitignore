@@ -16,6 +16,7 @@
 !/.agents/skills/gptmulti/scripts/panel.mjs
 !/.agents/skills/gptmulti/scripts/picker.html
 !/.agents/skills/gptmulti/scripts/sidebar.mjs
+!/.agents/skills/gptmulti/scripts/tasks.mjs
 !/.agents/skills/gptmulti/scripts/clean.mjs
 !/.agents/skills/gptmulti/scripts/clean-view.mjs
 !/.gitignore

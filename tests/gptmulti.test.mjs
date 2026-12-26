@@ -13,6 +13,7 @@ import { files, findings, verifySkill } from '../tools/check-release.mjs'
 import { installPaths, request, submit, observe, setupStep } from '../.agents/skills/gptmulti/scripts/cli.mjs'
 import { render, startPicker, lastSidebar } from '../.agents/skills/gptmulti/scripts/panel.mjs'
 import { register, selection } from '../.agents/skills/gptmulti/scripts/sidebar.mjs'
+import { taskManager } from '../.agents/skills/gptmulti/scripts/tasks.mjs'
 import { clean } from '../.agents/skills/gptmulti/scripts/clean.mjs'
 import { cleanView } from '../.agents/skills/gptmulti/scripts/clean-view.mjs'
 
@@ -120,6 +121,23 @@ test('chat missing, renamed, wrong kind, busy or expired never sends',async()=>{
     assert(!v.data)
   }
 })
+test('an unassigned chat supports an approved prompt and reply in its own scope only',async()=>{
+  const cfg={...c,project:'none',only:chat},params={chat,title,approved:true,text:message}
+  const q=request(cfg,'send',params,randomUUID(),120)
+  const unassigned={...row,projectId:null}
+  const before=page(anchor),after=page(turn,anchor)
+  before.thread.projectId=after.thread.projectId=null
+  const v=await simulate(q,[{threads:[row,unassigned],nextCursor:null},before,{threadId:chat},after])
+  assert.equal(v.calls.filter(x=>x.tool==='send_message_to_thread').length,1)
+  assert.deepEqual(v.calls[2].arguments,{threadId:chat,prompt:message})
+  assert.equal(v.proof.arrival,'confirmed')
+  assert.equal(v.data.answer,turn.items[1].text)
+  assert.throws(()=>request({...cfg,project:'all',only:undefined},'send',params,randomUUID(),120),/DIRECTORY_ONLY/)
+  assert.throws(()=>request(cfg,'send',{...params,approved:false},randomUUID(),120),/EXPLICIT_PERMISSION/)
+  const moved=await simulate(q,[list])
+  assert(!moved.calls.some(x=>x.tool==='send_message_to_thread'))
+})
+
 test('one send, old poll, arrival and new answer reconstructed from MCP',async()=>{
   const q = send()
   const v = await simulate(q,flow(page(anchor),page({...turn,status:'inProgress'},anchor),page(turn,anchor)))
@@ -453,7 +471,7 @@ test('workspace install contains the guide, license and runtime without reposito
   const prefix = '.agents/skills/gptmulti/'
   const dir = path.join(root,prefix)
   const bundle = files.filter(file=>file.startsWith(prefix))
-  assert.equal(bundle.length,11)
+  assert.equal(bundle.length,12)
   for (const file of bundle) {
     const out = path.join(root,file)
     fs.mkdirSync(path.dirname(out),{recursive:true})
@@ -593,6 +611,87 @@ test('cancelling the picker never applies a selection',async t=>{
     body:JSON.stringify({numbers:[],cancel:true})})
   assert.deepEqual(await picker.result,{ok:true,cancelled:true})
 })
+test('follow-ups persist across lists, isolate profiles, and release only a local reference',t=>{
+  const root=temporaryRoot(t),priv=path.join(root,'.gptmulti'),rows=boardRows()
+  fs.mkdirSync(priv)
+  const cfg={...c,profile:'catalog',project:'all',home:root,exe:path.join(root,'codex.exe'),timeout:120}
+  const save=v=>fs.writeFileSync(path.join(priv,v.profile+'.json'),JSON.stringify(v))
+  save(cfg)
+  let verified=0
+  const manager=taskManager(root,'catalog',rows,()=>verified++)
+  assert.deepEqual(manager.list(),[])
+  assert(!fs.existsSync(path.join(priv,'followups.sqlite')))
+  assert.throws(()=>manager.change({action:'track',n:1}),/OUT_OF_SCOPE/)
+  assert.throws(()=>manager.change({action:'track',n:9}),/INVALID_SELECTION/)
+  const [first]=manager.change({action:'track',n:3})
+  assert.equal(verified,1)
+  assert.equal(first.title,rows[2].title)
+  assert(!JSON.stringify(first).includes(rows[2].id))
+  assert.equal(first.state,'doing')
+  assert.equal(manager.change({action:'track',n:3}).length,1)
+  const later=taskManager(root,'catalog')
+  assert.equal(later.list()[0].ref,first.ref)
+  assert.equal(later.list()[0].n,undefined)
+  assert.equal(later.open(first.ref),['https:','','chatgpt.com','c',rows[2].id].join('/'))
+  save({...cfg,profile:'another',relay:randomUUID()})
+  const other=taskManager(root,'another')
+  assert.deepEqual(other.list(),[])
+  assert.throws(()=>other.open(first.ref),/TASK_CHANGED/)
+  const [second]=later.change({...first,action:'waiting'})
+  assert.equal(second.state,'waiting')
+  assert.throws(()=>later.change({...first,action:'release'}),/TASK_CHANGED/)
+  const [last]=later.change({...second,action:'done'})
+  assert.equal(last.state,'done')
+  assert.deepEqual(later.change({...last,action:'release'}),[])
+  assert.throws(()=>later.open(first.ref),/TASK_CHANGED/)
+  assert(!fs.existsSync(path.join(priv,'sidebar')))
+  assert(!fs.existsSync(path.join(priv,'ledger.sqlite')))
+  save({...cfg,project:'none'})
+  assert.throws(()=>manager.change({action:'track',n:3}),/PROFILE_CHANGED/)
+})
+
+test('tracking is local, accepts only same-origin actions and does not consume sidebar registration',async t=>{
+  const root=temporaryRoot(t),priv=path.join(root,'.gptmulti'),rows=boardRows()
+  fs.mkdirSync(priv)
+  fs.writeFileSync(path.join(priv,'qa.json'),JSON.stringify({...c,project:'all',home:root,exe:path.join(root,'codex.exe')}))
+  const manager=taskManager(root,'qa',rows)
+  const events=[]
+  const picker=await startPicker(s=>JSON.stringify(s),n=>{events.push(n);return n},5000,9000,rows,manager)
+  t.after(picker.cancel)
+  const post=(body,origin=new URL(picker.url).origin)=>fetch(picker.url,{method:'POST',
+    headers:{origin,'Content-Type':'application/json'},body:JSON.stringify(body)})
+  const track={action:'track',n:3}
+  assert.equal((await post(track,'null')).status,403)
+  assert.equal((await post({...track,n:1})).status,409)
+  assert.equal((await post({...track,numbers:[1],cancel:false})).status,400)
+  const payload=await (await post(track)).json()
+  assert.equal(payload.tasks.length,1)
+  const task=payload.tasks[0]
+  const open=await fetch(picker.url+'/task/'+task.ref,{redirect:'manual'})
+  assert.equal(open.status,302)
+  assert.equal(open.headers.get('location'),manager.open(task.ref))
+  assert.equal((await (await fetch(picker.url)).json()).tasks[0].ref,task.ref)
+  assert.deepEqual(events,[])
+  assert.equal((await post({numbers:[1],cancel:false})).status,200)
+  assert.equal((await post({...task,action:'release'})).status,409)
+  assert.equal(manager.list().length,1)
+  assert.deepEqual(events,[[1]])
+})
+
+test('open a projectless chat only by verified row number without consuming the registration',async t=>{
+  const rows=boardRows()
+  assert.equal(rows[2].project,'none')
+  const picker=await startPicker('list',n=>n,5000,7000,rows)
+  t.after(picker.cancel)
+  const go=n=>fetch(picker.url+'/chat/'+n,{redirect:'manual'})
+  for(const bad of ['0','1','99','3?target=other','03'])assert.equal((await go(bad)).status,404)
+  const open=await go('3')
+  assert.equal(open.status,302)
+  assert.equal(open.headers.get('location'),['https:','','chatgpt.com','c',rows[2].id].join('/'))
+  assert.equal(open.headers.get('referrer-policy'),'no-referrer')
+  assert.equal(await (await fetch(picker.url)).text(),'list')
+})
+
 test('reloading the HTML after a submission shows its receipt and cannot register twice',async t=>{
   const applied=[]
   const picker=await startPicker(s=>JSON.stringify(s),n=>{applied.push(n);return n},5000,6000)

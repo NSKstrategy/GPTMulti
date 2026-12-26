@@ -45,6 +45,22 @@ li::before{margin-inline-end:7px;color:var(--dot,var(--sub))}
 footer{justify-content:space-between;border-top:none}
 #add{background:light-dark(#155bc0,#86b6ff);color:light-dark(#fff,#0d233e);border:none}
 #feedback{font-weight:550}
+main:has(aside[hidden]){display:block}
+footer{position:sticky;bottom:0;background:var(--bg);border-top:1px solid var(--line);z-index:2}
+#guide{margin:12px 14px 4px;padding:12px 14px;background:var(--soft);border-inline-start:3px solid var(--blue);border-radius:6px}
+#guide small{display:block;margin-top:4px}
+#tasks{margin:8px 14px 14px}
+.task{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 0;border-bottom:1px solid var(--line)}
+.task strong{flex:1 1 220px}
+.ok{color:var(--green);font-weight:600}
+.quick,.track,.task button,.task select,.open{font:inherit;font-size:13px;display:inline-block;margin:3px 0;padding:5px 9px;border-radius:7px}
+.quick,.track,.open{color:var(--blue);text-decoration:none;cursor:pointer}
+.quick,.track{font-weight:600;background:color-mix(in srgb,var(--blue) 7%,var(--bg));border-color:color-mix(in srgb,var(--blue) 28%,var(--bg))}
+.open:hover{text-decoration:underline}
+td .quick,td .track{max-width:100%;padding:5px 6px;overflow-wrap:anywhere}
+td:not(:first-child) .open{display:block;padding-inline:0;width:fit-content}
+.task select{color:var(--ink);background:var(--bg);border:1px solid var(--line)}
+#toast:not(:empty){margin:8px 14px;padding:9px 12px;color:var(--green);background:var(--soft);border-radius:6px}
 #session{padding:10px 15px;background:var(--soft);display:flex;gap:8px 14px;flex-wrap:wrap;align-items:center;border-bottom:1px solid var(--line)}
 #session div{flex:1 1 340px}#hint{display:block}#back{color:var(--blue)}#phrase{font-weight:600}
 #more,#empty,#note,#feedback{padding:5px 14px 9px;display:block}
@@ -56,10 +72,13 @@ footer{justify-content:space-between;border-top:none}
 <header><strong>GPTMulti</strong><span id="heading"></span><small id="stamp"></small></header>
 <section id="session" hidden><div><strong id="until"></strong><small id="hint"></small></div>
 <button id="back"></button><button id="phrase"></button></section>
-<main>
-<aside><strong id="preview"></strong><div id="tree" aria-live="polite"></div></aside>
-<section>
+<section id="guide" hidden><strong id="advice"></strong><small id="steps"></small></section>
 <nav id="filters"></nav>
+<div id="toast" role="status"></div>
+<section id="tasks" hidden></section>
+<main id="board">
+<aside id="side" hidden><strong id="preview"></strong><div id="tree" aria-live="polite"></div></aside>
+<section>
 <table>
 <colgroup><col style="width:15%"><col style="width:24%"><col><col style="width:21%"></colgroup>
 <thead><tr id="labels"></tr></thead><tbody id="list"></tbody>
@@ -75,6 +94,11 @@ footer{justify-content:space-between;border-top:none}
 'use strict'
 const dictionaries={
  ja:{
+   tasks:'継続タスク',taskCmd:'GPTMulti 継続タスク',track:'ここで管理',tracked:'管理中',quick:'左に追加',open:'ChatGPTで開く',
+   hintTask:'未所属でも「ここで管理」で継続タスクに残せます。',moveTask:'ChatGPTのプロジェクトに入れると、Orcaの左ペインに追加できます。',
+   steps:'チャットの「…」→「プロジェクトに移動」→ 移動先を選択 → Orcaで「GPTMulti 一覧更新」。プロンプト送信には別途、対象に合う設定が必要です。',
+   taskNote:'この作業場所で管理します。状態は手動で変更できます。管理を外しても元の会話は残ります。',taskEmpty:'未所属のチャットで「ここで管理」を押すと、ここに残ります。',
+   doing:'進行中',waiting:'保留',doneTask:'完了',release:'管理を外す',saved:'継続タスクに追加しました',released:'管理を外しました',updated:'状態を更新しました',taskError:'変更を確認できません。再読み込みして状態を確認してください。',receipt:'今回追加したチャット',
    back:'一覧に戻る',reopen:'GPTMulti 一覧画面',refresh:'GPTMulti 一覧更新',copy:'呼び出し文をコピー',copied:'コピーしました',
    expired:'登録受付は終了しました',readOnly:'閲覧専用',until:'登録受付は',end:'まで',viewEnd:'再読み込みは',
    ask:'Orcaのチャットで「{cmd}」と入力してください。',newList:'最新の一覧は「GPTMulti 一覧更新」で取得できます。',
@@ -87,6 +111,11 @@ const dictionaries={
    demo:'操作見本・登録なし',add:'Orcaの左ペインに追加',close:'中止',pending:'登録を照合中…',done:'登録を確認しました',failure:'結果を確認できません。再操作の前にOrcaの登録状況を確認してください。',cancelled:'中止しました',request:'GPTMulti 左ペインに追加'
  },
  en:{
+   tasks:'Follow-ups',taskCmd:'GPTMulti follow-ups',track:'Track here',tracked:'Tracked',quick:'Add to sidebar',open:'Open in ChatGPT',
+   hintTask:'Use Track here to keep a chat without a project in Follow-ups.',moveTask:'Move the chat to a ChatGPT project to add it to the Orca sidebar.',
+   steps:'In the chat menu choose Move to project, select a project, then ask Orca for “GPTMulti refresh picker”. Sending requires a matching profile.',
+   taskNote:'Track tasks in this workspace. Status is manual. Removing a task keeps the original chat.',taskEmpty:'Choose Track here on a chat without a project to keep it here.',
+   doing:'In progress',waiting:'On hold',doneTask:'Done',release:'Stop tracking',saved:'Added to Follow-ups',released:'Tracking stopped',updated:'Status updated',taskError:'Change not confirmed. Reload to check.',receipt:'Added this time',
    back:'Back to list',reopen:'GPTMulti open picker',refresh:'GPTMulti refresh picker',copy:'Copy command',copied:'Copied',
    expired:'Registration closed',readOnly:'View only',until:'Register until',end:'',viewEnd:'Reload until',
    ask:'In Orca chat, type “{cmd}”.',newList:'Use “GPTMulti refresh picker” for a new list.',
@@ -99,6 +128,11 @@ const dictionaries={
    demo:'Preview only',add:'Add to Orca sidebar',close:'Cancel',pending:'Verifying…',done:'Registration verified',failure:'Could not confirm registration. Check Orca before trying again.',cancelled:'Cancelled',request:'GPTMulti add to sidebar'
  },
  zh:{
+   tasks:'跟进任务',taskCmd:'GPTMulti 跟进任务',track:'在此管理',tracked:'管理中',quick:'加入侧边栏',open:'在 ChatGPT 中打开',
+   hintTask:'未加入项目的聊天也可以通过“在此管理”加入跟进任务。',moveTask:'将聊天移入 ChatGPT 项目后，即可加入 Orca 侧边栏。',
+   steps:'在聊天菜单中选择“移至项目”，选定目标后在 Orca 中输入“GPTMulti 刷新列表”。发送消息需要相应的配置。',
+   taskNote:'任务保存在当前工作区，状态手动更新。取消管理会保留原聊天。',taskEmpty:'在未加入项目的聊天旁点击“在此管理”即可在这里跟进。',
+   doing:'进行中',waiting:'暂缓',doneTask:'完成',release:'取消管理',saved:'已加入跟进任务',released:'已取消管理',updated:'已更新状态',taskError:'无法确认变更，请刷新后检查。',receipt:'本次添加的聊天',
    back:'返回列表',reopen:'GPTMulti 打开列表',refresh:'GPTMulti 刷新列表',copy:'复制指令',copied:'已复制',
    expired:'登记已结束',readOnly:'只读',until:'登记截止时间',end:'',viewEnd:'可重新加载至',
    ask:'请在 Orca 聊天中输入“{cmd}”。',newList:'输入“GPTMulti 刷新列表”获取最新列表。',
@@ -124,9 +158,11 @@ const put=(parent,tag,text,css='')=>{
  return e
 }
 const selected=new Set()
-const filters=['all','active','unread','picked']
-let mode=cfg.running?'active':'all',locked=false
 const session=cfg.live&&cfg.session
+let tasks=session?.tasks||[],busy=false
+const tracking=Array.isArray(session?.tasks)
+const filters=cfg.tasksOnly?['tasks']:['all','active','unread','picked',...(tracking?['none','tasks']:[])]
+let mode=cfg.tasksOnly?'tasks':cfg.running?'active':'all',locked=false
 const storageKey='gptmulti:'+cfg.id+':'+location.pathname
 const remember=()=>{
  if(!session)return
@@ -145,7 +181,7 @@ if(session){
    }
  }catch{}
 }
-const matches=(r,f)=>f==='all'||(f==='picked'?selected.has(r.n):f==='unread'?r.unread:r.state===f)
+const matches=(r,f)=>f==='all'||(f==='picked'?selected.has(r.n):f==='unread'?r.unread:f==='none'?r.none:r.state===f)
 const group=rows=>{
  const groups=new Map()
  for(const r of rows) {
@@ -155,7 +191,9 @@ const group=rows=>{
  return groups.values()
 }
 const projectName=r=>r.none?tr.none:r.projectTitle||tr.missing
-el('heading').textContent=tr.heading
+el('heading').textContent=cfg.tasksOnly?tr.tasks:tr.heading
+el('advice').textContent=(tracking?tr.hintTask+' ':'')+tr.moveTask
+el('steps').textContent=tr.steps
 el('preview').textContent=tr.preview
 el('stamp').textContent=cfg.demo?tr.demo:new Date(cfg.created).toLocaleString(document.documentElement.lang)
 el('more').textContent=cfg.more?tr.more:''
@@ -167,14 +205,60 @@ el('add').textContent=tr.add
 for(const k of ['check','project','title','status'])put(el('labels'),'th',tr[k]).scope='col'
 const buttons=filters.map(f=>{
  const b=put(el('filters'),'button')
- b.onclick=()=>{mode=f;paint()}
+ b.onclick=()=>{mode=f;el('toast').textContent='';paint()}
  return b
 })
+function openChat(parent,suffix){
+ const a=put(parent,'a',tr.open,'open')
+ a.target='_blank';a.rel='noopener noreferrer'
+ a.href=location.pathname+suffix
+}
+async function updateTask(action,item){
+ showSession()
+ if(locked||busy||!tracking)return
+ busy=true
+ const data=action==='track'?{action,n:item.n}:{action,ref:item.ref,revision:item.revision}
+ const toast=el('toast')
+ toast.textContent=tr.pending
+ try{
+   const res=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})
+   const result=await res.json()
+   if(!res.ok||!result.ok||!Array.isArray(result.tasks))throw Error()
+   tasks=result.tasks
+   toast.textContent=(action==='track'?tr.saved:action==='release'?tr.released:tr.updated)+' · '+item.title
+ }catch{toast.textContent=tr.taskError}
+ finally{busy=false;paint()}
+}
+function drawTasks(){
+ const pane=el('tasks')
+ pane.replaceChildren()
+ put(pane,'p',tasks.length?tr.taskNote:tr.taskEmpty)
+ for(const task of tasks){
+   const line=put(pane,'div',undefined,'task')
+   put(line,'strong',task.title)
+   openChat(line,'/task/'+task.ref)
+   const state=put(line,'select')
+   state.setAttribute('aria-label',tr.status+' '+task.title)
+   for(const key of ['doing','waiting','done']){
+     const opt=put(state,'option',key==='done'?tr.doneTask:tr[key])
+     opt.value=key
+   }
+   state.value=task.state
+   state.disabled=locked
+   state.onchange=()=>updateTask(state.value,task)
+   const remove=put(line,'button',tr.release)
+   remove.disabled=locked
+   remove.onclick=()=>updateTask('release',task)
+ }
+}
 function summary(){
  remember()
  const tree=el('tree')
  tree.replaceChildren()
  const picked=cfg.rows.filter(x=>selected.has(x.n))
+ el('side').hidden=!picked.length||mode==='tasks'||(locked&&session?.state!=='done')
+ el('preview').textContent=session?.state==='done'?tr.receipt:tr.preview
+ for(const btn of document.querySelectorAll('.quick'))btn.hidden=!!picked.length||locked
  for(const items of group(picked)){
    const block=put(tree,'section')
    put(block,'h3',projectName(items[0]))
@@ -183,7 +267,7 @@ function summary(){
  }
  buttons.forEach((button,i)=>{
    const k=filters[i]
-   button.textContent=tr[k]+' '+cfg.rows.filter(r=>matches(r,k)).length
+   button.textContent=tr[k]+' '+(k==='tasks'?tasks.length:cfg.rows.filter(r=>matches(r,k)).length)
    button.setAttribute('aria-pressed',String(k===mode))
  })
  el('count').textContent=tr.picked+' '+picked.length
@@ -192,9 +276,17 @@ function summary(){
  el('add').disabled=locked||!picked.length
 }
 function paint(){
+ const trackingView=mode==='tasks'
+ el('board').hidden=trackingView
+ el('tasks').hidden=!trackingView
+ el('guide').hidden=trackingView||!cfg.rows.some(r=>r.none)
+ document.querySelector('footer').hidden=trackingView
+ el('note').hidden=trackingView
+ if(trackingView)drawTasks()
  const list=el('list')
  list.replaceChildren()
- for(const items of group(cfg.rows.filter(r=>matches(r,mode)))){
+ const ordered=cfg.rows.filter(r=>matches(r,mode)).sort((a,b)=>Number(b.allowed)-Number(a.allowed))
+ for(const items of group(ordered)){
    for(const r of items){
      const row=put(list,'tr'),label=put(put(row,'td'),'label'),box=put(label,'input')
      box.type='checkbox'
@@ -210,10 +302,32 @@ function paint(){
      put(status,'div',tr[r.state]||tr.unknown,'badge '+r.state)
      if(r.unread){put(status,'br');put(status,'div',tr.unread,'badge unread')}
      if(!r.allowed){
-       const reason=put(name,'span',r.none?tr.move:tr.unavailable,'reason')
+       const reason=put(name,'span',r.none?(tracking?tr.moveTask:tr.move):tr.unavailable,'reason')
        reason.id='reason-'+r.n
        box.setAttribute('aria-describedby',reason.id)
+       if(r.canOpen){
+         openChat(name,'/chat/'+r.n)
+         if(tracking){
+           const known=tasks.find(t=>t.n===r.n)
+           label.hidden=true
+           const track=put(row.firstChild,'button',known?tr.tracked:tr.track,'track')
+           track.disabled=!known&&(locked||!r.title.trim())
+           track.setAttribute('aria-label',track.textContent+' '+r.title)
+           track.onclick=()=>{if(known){mode='tasks';paint();window.scrollTo(0,0)}else updateTask('track',r)}
+         }
+       }
      }else{
+       if(cfg.live&&!locked){
+         const one=put(row.firstChild,'button',tr.quick,'quick')
+         one.setAttribute('aria-label',tr.quick+' '+projectName(r)+' '+r.title)
+         one.onclick=()=>{
+           showSession()
+           if(locked||busy||selected.size)return
+           selected.add(r.n)
+           submit(false)
+         }
+       }
+       if(session?.added?.includes(r.n))put(name,'div','✓ '+tr.receipt,'ok')
        for(const cell of [project,name,status]){
          cell.className='rowtext'
          cell.onclick=()=>box.click()
@@ -240,7 +354,8 @@ function showSession(){
    locked=true
    paint()
  }
- const cmd=stale?tr.refresh:tr.reopen
+ const cmd=cfg.tasksOnly?tr.taskCmd:stale?tr.refresh:tr.reopen
+ el('back').hidden=cfg.tasksOnly
  el('session').hidden=false
  el('back').textContent=tr.back
  el('back').onclick=()=>{mode='all';paint();window.scrollTo(0,0)}
@@ -259,7 +374,7 @@ function showSession(){
 }
 async function submit(cancel){
  showSession()
- if(locked||!cfg.live||(!cancel&&!selected.size))return
+ if(locked||busy||!cfg.live||(!cancel&&!selected.size))return
  locked=true
  if(session)session.state='pending'
  el('close').disabled=true
@@ -272,11 +387,12 @@ async function submit(cancel){
    if(session){
      session.state=data.ok?(cancel?'cancelled':'done'):data.error==='PICKER_CLOSED'?'expired':'failure'
      session.count=data.count||0
+     if(session.state==='done')session.added=numbers
    }
    el('feedback').textContent=data.ok?(cancel?tr.cancelled:tr.done+' · '+data.count):tr.failure+' '+data.error
  }catch{if(session)session.state='failure';el('feedback').textContent=tr.failure}
  showSession()
- if(session)window.scrollTo(0,0)
+ if(session){paint();window.scrollTo(0,0)}
 }
 el('choice').onclick=()=>el('choice').select()
 el('add').onclick=()=>submit(false)
