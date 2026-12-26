@@ -28,6 +28,14 @@ input{width:17px;height:17px;margin:0}
 table{table-layout:fixed;width:100%;border-spacing:0;border-collapse:collapse;text-align:start}
 th,td{font-weight:400;text-align:start;border-block:1px solid var(--line);padding:10px 7px}
 thead{font-size:12px;background:var(--soft);color:var(--sub)}
+#labels th{padding-block:5px}
+#labels button{font:inherit;background:transparent;color:inherit;border:0;padding:5px 3px;text-align:start;line-height:1.5}
+#labels button:hover,#labels .current,#labels .reset{color:var(--blue);background:color-mix(in srgb,var(--blue) 8%,transparent)}
+#labels .current{font-weight:650}
+#labels .sort::after{content:' ↕';opacity:.65}
+#labels .current::after{content:' ↑';opacity:1}
+#labels .current.desc::after{content:' ↓'}
+#labels .reset{display:block;margin:2px auto;font-size:11px}
 th:first-child,td:first-child{text-align:center}
 td:first-child{padding:0}
 label{display:flex;justify-content:center;align-items:center;min-height:46px;cursor:pointer}
@@ -58,6 +66,12 @@ footer{position:sticky;bottom:0;background:var(--bg);border-top:1px solid var(--
 .updated{display:block;margin-top:4px;font-size:12px;color:var(--sub)}
 #guide{margin:12px 14px 4px;padding:12px 14px;background:var(--soft);border-inline-start:3px solid var(--blue);border-radius:6px}
 #guide small{display:block;margin-top:4px}
+#bulk{color:var(--blue);margin-left:auto;font-weight:600}
+.origin{display:inline-block;font-size:12px;color:var(--blue);background:var(--soft);padding:1px 6px;border-radius:5px;margin-right:6px}
+.destination{display:block;font-size:12px;font-weight:400;color:var(--sub)}
+td .track{margin:3px 8px;padding:2px 6px;background:none}
+#filters{border-bottom:1px solid var(--line)}
+#filters button[data-key="unread"]::before{content:"";display:inline-block;width:8px;height:8px;background:#1684ef;border-radius:50%;margin-right:5px}
 #tasks{margin:8px 14px 14px}
 .task{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 0;border-bottom:1px solid var(--line)}
 .task strong{flex:1 1 220px}
@@ -110,24 +124,25 @@ const dictionaries={
    range:'{a}〜{b}件目',size:'{n}件',scopeAll:'ChatGPTの履歴（未所属を含む）',scopeProject:'指定プロジェクトの履歴',scopeNone:'未所属の履歴',scopeSingle:'指定チャット',
    recent:'更新日時の新しい順',history:'ChatGPTの取得順',updated:'更新',
    total:'全{total}件中 {a}〜{b}件を表示',filtered:'全{total}件 · {filter} {hits}件中 {a}〜{b}件を表示',pages:'{page} / {pages} ページ',jump:'表示ページ',
-   fullBasis:'{order}で全件取得済み。番号は取得順です。絞り込みは全件が対象です。ページごとにプロジェクト別にまとめ、チェックはページを移っても残ります。',
+   fullBasis:'{order}で全件取得済み。見出しを押すと全件を並べ替え、もう一度押すと逆順になります。番号とチェックは変わりません。',
    basis:'{order}で最大50件ずつ取得。番号は取得順です。ページ内で左ペインに追加できるものを先にし、プロジェクト別に表示します。絞り込みはこのページのみです。',
    limited:'履歴を50件ずつ取得し、設定に合うものだけを表示します。該当がなくても次のページに続く場合があります。',
    busyPage:'全件を取得しています…',pageError:'ページを取得できませんでした。現在の一覧を残しています。Orcaで「GPTMulti 状態確認」と依頼してください。',
    discard:'最新に更新すると未登録のチェックが外れます。更新しますか？',expiredView:'表示期限が終了しました。Orcaで「GPTMulti 一覧更新」と入力してください。',
    tasks:'継続タスク',taskCmd:'GPTMulti 継続タスク',track:'ここで管理',tracked:'管理中',quick:'左に追加',open:'ChatGPTで開く',
-   hintTask:'未所属でも「ここで管理」で継続タスクに残せます。',moveTask:'ChatGPTのプロジェクトに入れると、Orcaの左ペインに追加できます。',
-   steps:'チャットの「…」→「プロジェクトに移動」→ 移動先を選択 → Orcaで「GPTMulti 一覧更新」。プロンプト送信には別途、対象に合う設定が必要です。',
+   inbox:'未所属の追加先は、Orca専用の「GPTMulti」です。',temporary:'一時管理へ',caption:'未所属 → 一時管理',bulk:'未所属の未読を選択',
+   managed:'Orca管理中',registered:'左ペインに登録済み',unknownOwner:'管理状況を確認できません',mixed:'ChatGPT全件 ＋ このPCのCodex未読',codex:'Codex未読',
+   steps:'初回にSkillが作成し、選んだ会話を一時管理します。所属済みはプロジェクト別に追加。元の所属は変わりません。',
    taskNote:'この作業場所で管理します。状態は手動で変更できます。管理を外しても元の会話は残ります。',taskEmpty:'未所属のチャットで「ここで管理」を押すと、ここに残ります。',
    doing:'進行中',waiting:'保留',doneTask:'完了',release:'管理を外す',saved:'継続タスクに追加しました',released:'管理を外しました',updated:'状態を更新しました',taskError:'変更を確認できません。再読み込みして状態を確認してください。',receipt:'今回追加したチャット',
    back:'一覧に戻る',reopen:'GPTMulti 一覧画面',refresh:'GPTMulti 一覧更新',copy:'呼び出し文をコピー',copied:'コピーしました',
    expired:'登録受付は終了しました',readOnly:'閲覧専用',until:'登録受付は',end:'まで',viewEnd:'再読み込みは',
    ask:'Orcaのチャットで「{cmd}」と入力してください。',newList:'最新の一覧は「GPTMulti 一覧更新」で取得できます。',
+   date:'更新日時',type:'種別',reset:'標準に戻す',priority:'稼働中 → 未読 → 待機中 → 未読込 → 不明',
    heading:'チャット一覧',preview:'左ペインのプレビュー',check:'表示',project:'プロジェクト',title:'チャットタイトル',status:'状態',
    all:'すべて',active:'稼働中',unread:'未読',picked:'選択中',idle:'待機中',notLoaded:'未読込',unknown:'不明',
    none:'未所属',missing:'所属未確認',noTitle:'無題',empty:'該当するチャットはありません',unavailable:'プロジェクト名またはチャット情報を確認できません。',
-   move:'左ペインに表示するには、ChatGPTでこのチャットをプロジェクトに追加してから、一覧を更新してください。',
-   note:'選んだ会話の参照先をOrcaの専用プロジェクトに登録します。元の会話には送信しません。チェックを外しても登録済みの項目は削除されません。',
+   note:'選んだ参照先を左ペインに追加します。登録だけでエージェントの起動や送信は行いません。',
    inline:'選択結果をチャットに貼り付けて登録を依頼してください。',choice:'左ペイン登録用の選択番号',more:'次のページがあります。続きは「次のページ」と依頼してください。',
    demo:'操作見本・登録なし',add:'Orcaの左ペインに追加',close:'中止',pending:'登録を照合中…',done:'登録を確認しました',failure:'結果を確認できません。再操作の前にOrcaの登録状況を確認してください。',cancelled:'中止しました',request:'GPTMulti 左ペインに追加'
  },
@@ -136,24 +151,25 @@ const dictionaries={
    range:'{a}–{b}',size:'{n} chats',scopeAll:'ChatGPT history including unassigned chats',scopeProject:'Selected project',scopeNone:'Unassigned chats',scopeSingle:'Selected chat',
    recent:'most recently updated first',history:'ChatGPT history order',updated:'Updated',
    total:'Showing {a}–{b} of {total}',filtered:'{total} total · {filter}: {a}–{b} of {hits}',pages:'Page {page} of {pages}',jump:'Go to page',
-   fullBasis:'All chats loaded, {order}. Numbers follow retrieval order. Filters cover all chats. Pages group chats by project and retain selections.',
+   fullBasis:'All chats loaded, {order}. Click a heading to sort across pages and again to reverse. Numbers and selections stay the same.',
    basis:'Up to 50 at a time, {order}. Numbers show retrieval order. Each page groups chats by project, with eligible chats first. Filters apply to this page only.',
    limited:'Each batch of 50 is filtered by your settings. An empty page may still have a next page.',
    busyPage:'Loading all chats…',pageError:'Could not load the page. The current list is unchanged. Ask Orca for “GPTMulti status”.',
    discard:'Refreshing clears unsubmitted selections. Continue?',expiredView:'View expired. Ask Orca for “GPTMulti refresh picker”.',
    tasks:'Follow-ups',taskCmd:'GPTMulti follow-ups',track:'Track here',tracked:'Tracked',quick:'Add to sidebar',open:'Open in ChatGPT',
-   hintTask:'Use Track here to keep a chat without a project in Follow-ups.',moveTask:'Move the chat to a ChatGPT project to add it to the Orca sidebar.',
-   steps:'In the chat menu choose Move to project, select a project, then ask Orca for “GPTMulti refresh picker”. Sending requires a matching profile.',
+   inbox:'Unassigned chats go to GPTMulti in Orca only.',temporary:'Add to GPTMulti',caption:'Unassigned → temporary',bulk:'Select unread without a project',
+   managed:'Managed in Orca',registered:'Already in sidebar',unknownOwner:'Cannot verify management status',mixed:'All ChatGPT + local unread Codex',codex:'Unread Codex',
+   steps:'The skill creates it on first use for temporary tracking. Other chats are grouped by project. Original memberships stay unchanged.',
    taskNote:'Track tasks in this workspace. Status is manual. Removing a task keeps the original chat.',taskEmpty:'Choose Track here on a chat without a project to keep it here.',
    doing:'In progress',waiting:'On hold',doneTask:'Done',release:'Stop tracking',saved:'Added to Follow-ups',released:'Tracking stopped',updated:'Status updated',taskError:'Change not confirmed. Reload to check.',receipt:'Added this time',
    back:'Back to list',reopen:'GPTMulti open picker',refresh:'GPTMulti refresh picker',copy:'Copy command',copied:'Copied',
    expired:'Registration closed',readOnly:'View only',until:'Register until',end:'',viewEnd:'Reload until',
    ask:'In Orca chat, type “{cmd}”.',newList:'Use “GPTMulti refresh picker” for a new list.',
+   date:'Updated',type:'Type',reset:'Reset sort',priority:'Active → Unread → Idle → Not loaded → Unknown',
    heading:'Chats',preview:'Sidebar preview',check:'Show',project:'Project',title:'Chat title',status:'Status',
    all:'All',active:'Running',unread:'Unread',picked:'Selected',idle:'Idle',notLoaded:'Not loaded',unknown:'Unknown',
    none:'No project',missing:'Unverified',noTitle:'Untitled',empty:'No matching chats',unavailable:'Project name or chat details unavailable.',
-   move:'To show this chat in the sidebar, add it to a ChatGPT project and refresh the list.',
-   note:'Add references to dedicated Orca projects. No messages are sent. Clearing a checkbox does not remove existing entries.',
+   note:'Add selected references only. This does not start agents or send messages.',
    inline:'Paste the selection into chat to request registration.',choice:'Sidebar selection',more:'More results are available. Ask for the next page.',
    demo:'Preview only',add:'Add to Orca sidebar',close:'Cancel',pending:'Verifying…',done:'Registration verified',failure:'Could not confirm registration. Check Orca before trying again.',cancelled:'Cancelled',request:'GPTMulti add to sidebar'
  },
@@ -162,24 +178,25 @@ const dictionaries={
    range:'第 {a}–{b} 条',size:'{n} 条',scopeAll:'ChatGPT 历史记录（含未归属聊天）',scopeProject:'指定项目',scopeNone:'未归属聊天',scopeSingle:'指定聊天',
    recent:'更新时间从新到旧',history:'ChatGPT 返回的顺序',updated:'更新',
    total:'共 {total} 条，显示第 {a}–{b} 条',filtered:'共 {total} 条 · {filter} {hits} 条，显示第 {a}–{b} 条',pages:'第 {page} / {pages} 页',jump:'跳转到页面',
-   fullBasis:'已按{order}加载全部记录。编号为获取顺序。筛选适用于全部记录。每页按项目分组，翻页时保留选择。',
+   fullBasis:'已按{order}加载全部记录。点击表头可对全部记录排序，再次点击可反向排序。编号和勾选不变。',
    basis:'按{order}每次获取最多 50 条。编号表示获取顺序。每页优先列出可添加的聊天，按项目分组。筛选仅适用于当前页。',
    limited:'每次获取 50 条，再按设置筛选。即使当前页为空也可能有下一页。',
    busyPage:'正在获取全部记录…',pageError:'无法获取新页面，已保留当前列表。请在 Orca 中检查 GPTMulti 状态。',
    discard:'刷新后将清除尚未提交的选择。继续吗？',expiredView:'页面已过期。请在 Orca 中输入“GPTMulti 刷新列表”。',
    tasks:'跟进任务',taskCmd:'GPTMulti 跟进任务',track:'在此管理',tracked:'管理中',quick:'加入侧边栏',open:'在 ChatGPT 中打开',
-   hintTask:'未加入项目的聊天也可以通过“在此管理”加入跟进任务。',moveTask:'将聊天移入 ChatGPT 项目后，即可加入 Orca 侧边栏。',
-   steps:'在聊天菜单中选择“移至项目”，选定目标后在 Orca 中输入“GPTMulti 刷新列表”。发送消息需要相应的配置。',
+   inbox:'未归属的聊天会添加到 Orca 专用的 GPTMulti。',temporary:'临时管理',caption:'未归属 → 临时管理',bulk:'选择未归属的未读聊天',
+   managed:'Orca 管理中',registered:'已在侧边栏',unknownOwner:'无法确认管理状态',mixed:'全部 ChatGPT + 本机未读 Codex',codex:'未读 Codex',
+   steps:'首次添加时由技能创建，用于临时管理。其他聊天按所属项目添加，原归属不变。',
    taskNote:'任务保存在当前工作区，状态手动更新。取消管理会保留原聊天。',taskEmpty:'在未加入项目的聊天旁点击“在此管理”即可在这里跟进。',
    doing:'进行中',waiting:'暂缓',doneTask:'完成',release:'取消管理',saved:'已加入跟进任务',released:'已取消管理',updated:'已更新状态',taskError:'无法确认变更，请刷新后检查。',receipt:'本次添加的聊天',
    back:'返回列表',reopen:'GPTMulti 打开列表',refresh:'GPTMulti 刷新列表',copy:'复制指令',copied:'已复制',
    expired:'登记已结束',readOnly:'只读',until:'登记截止时间',end:'',viewEnd:'可重新加载至',
    ask:'请在 Orca 聊天中输入“{cmd}”。',newList:'输入“GPTMulti 刷新列表”获取最新列表。',
+   date:'更新时间',type:'类型',reset:'默认排序',priority:'运行中 → 未读 → 待命 → 未加载 → 未知',
    heading:'聊天列表',preview:'侧边栏预览',check:'显示',project:'项目',title:'聊天标题',status:'状态',
    all:'全部',active:'运行中',unread:'未读',picked:'已选择',idle:'空闲',notLoaded:'未加载',unknown:'未知',
    none:'未加入项目',missing:'未确认',noTitle:'无标题',empty:'没有匹配的聊天',unavailable:'无法确认项目名称或聊天信息。',
-   move:'请先在 ChatGPT 中将此聊天添加到项目，然后刷新列表，即可在侧边栏显示。',
-   note:'将所选聊天的链接注册到 Orca 专用项目。不会发送消息。取消勾选不会删除已有项目。',
+   note:'只添加所选链接，不会启动代理或发送消息。',
    inline:'请将选择结果粘贴到聊天中以请求注册。',choice:'侧边栏选择',more:'还有更多结果，请请求下一页。',
    demo:'仅预览',add:'添加到 Orca 侧边栏',close:'取消',pending:'正在验证…',done:'已确认注册',failure:'无法确认结果，请在重试前检查 Orca。',cancelled:'已取消',request:'GPTMulti 添加到侧边栏'
  }
@@ -201,7 +218,9 @@ const session=cfg.live&&cfg.session
 let tasks=session?.tasks||[],busy=false
 const nav=session?.navigation
 const complete=Number.isSafeInteger(cfg.total)&&cfg.total===cfg.rows.length
-let pageIndex=0
+let pageIndex=0,sortKey='',descending=false
+const sortKeys=['project','title','date','status',...(cfg.codexUnread===undefined?[]:['type'])]
+const collator=new Intl.Collator(document.documentElement.lang,{numeric:true,sensitivity:'base'})
 // Slice only after filtering. Never use a position within the slice as a chat number.
 function windowOf(rows,index){
  const count=Math.max(1,Math.ceil(rows.length/50))
@@ -219,10 +238,29 @@ function changePage(index){
 const postBody=data=>JSON.stringify({...data,pageKey:session?.pageKey})
 const timeOf=r=>r.updatedAt>0?new Date(r.updatedAt<1e11?r.updatedAt*1000:r.updatedAt):null
 const formatTime=new Intl.DateTimeFormat(document.documentElement.lang,{dateStyle:'short',timeStyle:'short'})
+// Sort a copy before pagination. Original numbers also break ties in either direction.
+function sortRows(rows,key,desc,compare){
+ if(!key)return rows
+ const value=r=>{
+   switch(key){
+     case 'project':return projectLabel(r)
+     case 'title':return r.title.trim()||null
+     case 'type':return r.codex?'Codex':'ChatGPT'
+     case 'date':return timeOf(r)?.getTime()
+     case 'status':return r.state==='active'?0:r.unread?1:r.state==='idle'?2:r.state==='notLoaded'?3:4
+   }
+ }
+ const present=v=>typeof v==='string'||Number.isFinite(v)
+ return rows.map(row=>({row,v:value(row)})).sort((a,b)=>{
+   if(!present(a.v)||!present(b.v))return Number(present(b.v))-Number(present(a.v))||a.row.n-b.row.n
+   const order=typeof a.v==='number'?a.v-b.v:compare(a.v,b.v)
+   return (desc?-order:order)||a.row.n-b.row.n
+ }).map(x=>x.row)
+}
 function drawPages(view){
  if(!nav&&!complete)return
  if(complete&&!view)view=windowOf(cfg.rows.filter(r=>matches(r,mode)),pageIndex)
- const scope={all:tr.scopeAll,none:tr.scopeNone,project:tr.scopeProject,single:tr.scopeSingle}[nav?.scope]
+ const scope=cfg.codexUnread!==undefined?tr.mixed:{all:tr.scopeAll,none:tr.scopeNone,project:tr.scopeProject,single:tr.scopeSingle}[nav?.scope]
  const n=cfg.rows.length
  const range=complete?(mode==='all'?tr.total:tr.filtered)
    .replace('{total}',n).replace('{hits}',view.hits).replace('{filter}',tr[mode])
@@ -278,14 +316,14 @@ async function navigate(direction){
  }
 }
 const tracking=Array.isArray(session?.tasks)
-const filters=cfg.tasksOnly?['tasks']:['all','active','unread','picked',...(tracking?['none','tasks']:[])]
+const filters=cfg.tasksOnly?['tasks']:['all','active','unread',...(cfg.codexUnread!==undefined?['codex']:[]),'picked',...(tracking?['none','tasks']:[])]
 let mode=cfg.tasksOnly?'tasks':cfg.running?'active':'all',locked=false
 const storageKey='gptmulti:'+cfg.id+':'+location.pathname
 const remember=()=>{
  if(!session)return
  try{
    if(locked)sessionStorage.removeItem(storageKey)
-   else sessionStorage.setItem(storageKey,JSON.stringify({mode,pageIndex,numbers:[...selected]}))
+   else sessionStorage.setItem(storageKey,JSON.stringify({mode,pageIndex,sortKey,descending,numbers:[...selected]}))
  }catch{}
 }
 if(session){
@@ -294,12 +332,17 @@ if(session){
    const previous=JSON.parse(sessionStorage.getItem(storageKey))
    if(!locked&&previous){
      if(filters.includes(previous.mode))mode=previous.mode
+     if((complete||cfg.demo)&&sortKeys.includes(previous.sortKey)){
+       sortKey=previous.sortKey
+       descending=previous.descending===true
+     }
      if(complete&&Number.isSafeInteger(previous.pageIndex))pageIndex=previous.pageIndex
      for(const r of cfg.rows)if(r.allowed&&previous.numbers.includes(r.n))selected.add(r.n)
    }
  }catch{}
 }
-const matches=(r,f)=>f==='all'||(f==='picked'?selected.has(r.n):f==='unread'?r.unread:f==='none'?r.none:r.state===f)
+const available=r=>r.allowed&&!session?.added?.includes(r.n)
+const matches=(r,f)=>f==='all'||(f==='codex'?r.codex:f==='picked'?selected.has(r.n):f==='unread'?r.unread:f==='none'?r.none:r.state===f)
 const group=rows=>{
  const groups=new Map()
  for(const r of rows) {
@@ -308,9 +351,10 @@ const group=rows=>{
  }
  return groups.values()
 }
-const projectName=r=>r.none?tr.none:r.projectTitle||tr.missing
+const projectName=r=>r.none?'GPTMulti':r.projectTitle?(r.codex?'Codex - ':'GPT - ')+r.projectTitle:tr.missing
+const projectLabel=r=>r.block==='managed'?(r.workspace||tr.managed):projectName(r)
 el('heading').textContent=cfg.tasksOnly?tr.tasks:tr.heading
-el('advice').textContent=(tracking?tr.hintTask+' ':'')+tr.moveTask
+el('advice').textContent=tr.inbox
 el('steps').textContent=tr.steps
 el('preview').textContent=tr.preview
 el('stamp').textContent=cfg.demo?tr.demo:new Date(cfg.created).toLocaleString(document.documentElement.lang)
@@ -320,12 +364,59 @@ el('choice').setAttribute('aria-label',tr.choice)
 el('close').hidden=el('add').hidden=!cfg.live
 el('close').textContent=tr.close
 el('add').textContent=tr.add
-for(const k of ['check','project','title','status'])put(el('labels'),'th',tr[k]).scope='col'
+function changeOrder(key){
+ if(busy||session?.state==='pending')return
+ descending=sortKey===key?!descending:key==='date'
+ sortKey=key
+ pageIndex=0
+ paint()
+}
+const headers=new Map()
+for(const k of ['check','project','title','status']){
+ const th=put(el('labels'),'th',k==='check'||!(complete||cfg.demo)?tr[k]:'')
+ th.scope='col'
+ if(!(complete||cfg.demo))continue
+ if(k==='check'){
+   const reset=put(th,'button',tr.reset,'reset')
+   reset.onclick=()=>{changeOrder('');headers.get('title').focus({preventScroll:true})}
+   headers.set('',reset)
+   continue
+ }
+ for(const key of k==='title'?sortKeys.filter(x=>['title','type','date'].includes(x)):[k]){
+   const b=put(th,'button',tr[key],'sort')
+   b.dataset.sort=key
+   if(key==='status')b.title=tr.priority
+   b.onclick=()=>changeOrder(key)
+   headers.set(key,b)
+ }
+}
+function showOrder(){
+ for(const [key,b] of headers){
+   if(!key){b.hidden=!sortKey;continue}
+   const active=key===sortKey
+   b.className=active?'sort current'+(descending?' desc':''):'sort'
+   b.parentElement.removeAttribute('aria-sort')
+   b.setAttribute('aria-pressed',String(active))
+ }
+ if(sortKey)headers.get(sortKey).parentElement.setAttribute('aria-sort',descending?'descending':'ascending')
+}
 const buttons=filters.map(f=>{
  const b=put(el('filters'),'button')
+ b.dataset.key=f
  b.onclick=()=>{mode=f;pageIndex=0;el('toast').textContent='';paint()}
  return b
 })
+const bulk=put(el('filters'),'button')
+bulk.id='bulk'
+const candidates=()=>cfg.rows.filter(r=>r.none&&r.unread&&available(r)&&!selected.has(r.n)&&
+ (mode!=='codex'||r.codex))
+bulk.onclick=()=>{
+ if(locked||busy)return
+ for(const r of candidates())selected.add(r.n)
+ mode='picked'
+ pageIndex=0
+ paint()
+}
 function openChat(parent,suffix){
  const a=put(parent,'a',tr.open,'open')
  a.target='_blank';a.rel='noopener noreferrer'
@@ -388,6 +479,9 @@ function summary(){
    button.textContent=tr[k]+' '+(k==='tasks'?tasks.length:cfg.rows.filter(r=>matches(r,k)).length)
    button.setAttribute('aria-pressed',String(k===mode))
  })
+ const eligible=candidates().length
+ bulk.hidden=locked||!eligible||!['all','unread','none','codex'].includes(mode)
+ bulk.textContent=tr.bulk+' ('+eligible+')'
  el('count').textContent=tr.picked+' '+picked.length
  el('choice').hidden=cfg.live||cfg.demo||!picked.length
  el('choice').value=tr.request+' '+cfg.id+' / '+picked.map(r=>r.n).join(',')
@@ -395,7 +489,8 @@ function summary(){
 }
 function paint(){
  const trackingView=mode==='tasks'
- const filtered=cfg.rows.filter(r=>matches(r,mode))
+ showOrder()
+ const filtered=sortRows(cfg.rows.filter(r=>matches(r,mode)),sortKey,descending,collator.compare)
  const view=complete?windowOf(filtered,pageIndex):null
  if(view)pageIndex=view.page
  el('paging').hidden=el('bottom').hidden=(!nav&&!complete)||trackingView
@@ -408,43 +503,49 @@ function paint(){
  if(trackingView)drawTasks()
  const list=el('list')
  list.replaceChildren()
- const ordered=(view?view.items:filtered).sort((a,b)=>Number(b.allowed)-Number(a.allowed))
- for(const items of group(ordered)){
+ const visible=view?view.items:filtered
+ const sections=sortKey?[visible]:group(visible.sort((a,b)=>Number(b.allowed)-Number(a.allowed)))
+ for(const items of sections){
    for(const r of items){
      const row=put(list,'tr'),label=put(put(row,'td'),'label'),box=put(label,'input')
      box.type='checkbox'
      box.setAttribute('aria-label',tr.check+' '+((nav?.offset||0)+r.n)+' '+projectName(r)+' '+(r.title||tr.noTitle))
      box.checked=selected.has(r.n)
-     box.disabled=locked||!r.allowed
+     box.disabled=locked||!available(r)
      row.classList.toggle('chosen',box.checked)
-     const project=put(row,'td',projectName(r))
+     const project=put(row,'td',projectLabel(r))
+     if(r.none&&!r.block)put(project,'small',tr.caption,'destination')
      const name=put(row,'td')
      put(name,'span',(nav?.offset||0)+r.n,'num')
+     if(cfg.codexUnread!==undefined)put(name,'span',r.codex?'Codex':'ChatGPT','origin')
      put(name,'span',r.title||tr.noTitle)
      const updated=timeOf(r)
      if(Number.isFinite(updated?.getTime()))put(name,'small',tr.updated+' '+formatTime.format(updated),'updated')
      const status=put(row,'td')
      put(status,'div',tr[r.state]||tr.unknown,'badge '+r.state)
      if(r.unread){put(status,'br');put(status,'div',tr.unread,'badge unread')}
-     if(!r.allowed){
-       const reason=put(name,'span',r.none?(tracking?tr.moveTask:tr.move):tr.unavailable,'reason')
+     if(r.canOpen){
+       const links=put(name,'div')
+       openChat(links,'/chat/'+(nav?session.pageKey+'/':'')+r.n)
+       if(tracking){
+         const known=tasks.find(t=>t.n===r.n)
+         const track=put(links,'button',known?tr.tracked:tr.track,'track')
+         track.disabled=!known&&(locked||!r.title.trim())
+         track.setAttribute('aria-label',track.textContent+' '+r.title)
+         track.onclick=()=>{if(known){mode='tasks';paint();window.scrollTo(0,0)}else updateTask('track',r)}
+       }
+     }
+     if(!available(r)){
+       const block=session?.added?.includes(r.n)?'registered':r.block
+       label.hidden=!!block
+       const reason=put(block?row.firstChild:name,'span',tr[block]||tr.unavailable,
+         ['managed','registered'].includes(block)?'ok':'reason')
        reason.id='reason-'+r.n
        box.setAttribute('aria-describedby',reason.id)
-       if(r.canOpen){
-         openChat(name,'/chat/'+(nav?session.pageKey+'/':'')+r.n)
-         if(tracking){
-           const known=tasks.find(t=>t.n===r.n)
-           label.hidden=true
-           const track=put(row.firstChild,'button',known?tr.tracked:tr.track,'track')
-           track.disabled=!known&&(locked||!r.title.trim())
-           track.setAttribute('aria-label',track.textContent+' '+r.title)
-           track.onclick=()=>{if(known){mode='tasks';paint();window.scrollTo(0,0)}else updateTask('track',r)}
-         }
-       }
      }else{
        if(cfg.live&&!locked){
-         const one=put(row.firstChild,'button',tr.quick,'quick')
-         one.setAttribute('aria-label',tr.quick+' '+projectName(r)+' '+r.title)
+         const one=put(row.firstChild,'button',r.none?tr.temporary:tr.quick,'quick')
+         one.setAttribute('aria-label',one.textContent+' '+projectName(r)+' '+r.title)
          one.onclick=()=>{
            showSession()
            if(locked||busy||selected.size)return
@@ -452,10 +553,9 @@ function paint(){
            submit(false)
          }
        }
-       if(session?.added?.includes(r.n))put(name,'div','✓ '+tr.receipt,'ok')
        for(const cell of [project,name,status]){
          cell.className='rowtext'
-         cell.onclick=()=>box.click()
+         cell.onclick=e=>{if(!e.target.closest('a,button,select'))box.click()}
        }
      }
      box.onchange=()=>{
@@ -511,12 +611,22 @@ async function submit(cancel){
  paint()
  try{
    const numbers=cancel?[]:cfg.rows.filter(row=>selected.has(row.n)).map(row=>row.n)
-   const r=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'application/json'},body:postBody({cancel,numbers})})
+   const r=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'application/json'},body:postBody({cancel,numbers,append:!cancel})})
    const data=await r.json()
    if(session){
      session.state=data.ok?(cancel?'cancelled':'done'):data.error==='PICKER_CLOSED'?'expired':'failure'
      session.count=data.count||0
-     if(session.state==='done')session.added=numbers
+     if(session.state==='done'){
+       session.added=[...(session.added||[]),...numbers]
+       if(data.ready){
+         session.state='ready'
+         locked=false
+         selected.clear()
+         if(mode==='picked'){mode='all';pageIndex=0}
+         el('close').disabled=false
+         el('toast').textContent=tr.done+' · '+data.count
+       }
+     }
    }
    el('feedback').textContent=data.ok?(cancel?tr.cancelled:tr.done+' · '+data.count):tr.failure+' '+data.error
  }catch{if(session)session.state='failure';el('feedback').textContent=tr.failure}

@@ -131,7 +131,10 @@ function saveProfile(c,status,configPath) {
 export function request(c,op,v,id,timeout) {
   const q = {id,op,project:c.project,only:c.only}
   // Mark new requests explicitly so old single-page evidence still replays as recorded.
-  if(op==='sidebar'&&v.cursor===undefined)q.full=true
+  if(op==='sidebar'&&v.cursor===undefined){
+    q.full=true
+    if(c.project==='all'&&!c.only)q.codexUnread=true
+  }
   if (['chats','sidebar'].includes(op) && v.cursor !== undefined) q.cursor = checked(v.cursor,/^[a-zA-Z0-9_=+./:-]{1,4096}$/)
   if (op === 'resolve' || v.title !== undefined) q.title = checked(v.title,/^[^\0\r\n]{1,500}$/)
   if (op === 'read' || op === 'send') {

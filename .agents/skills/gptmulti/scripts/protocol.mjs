@@ -7,6 +7,40 @@ export const projectId = /^g-p-[\da-f]{32}$/i
 
 // Self-contained functions. Desktop runs them once. Local replay checks the
 // same decisions against ordered MCP events, without evaluating logged code.
+// Only the all-project picker asks for local Codex unread rows. Never use a
+// Codex id for a ChatGPT read, message, or project mutation.
+async function unreadCodex(call,projects){
+  const labels=new Map(projects.filter(p=>p.projectKind==='local'&&typeof p.label==='string')
+    .map(p=>[p.projectId,p.label]))
+  const seen=new Set(),ids=new Set(),rows=[]
+  let cursor,batches=0
+  do{
+    const args={mode:'history',source:'codex',limit:50}
+    if(cursor)args.cursor=cursor
+    const page=await call('list_threads',args)
+    batches++
+    if(!Array.isArray(page.threads))throw Error('THREAD_SCHEMA')
+    for(const t of page.threads){
+      if(t.kind!=='codex'||t.hostId!=='local'||t.isUnread!==true)continue
+      if(!t.id||!Object.hasOwn(t,'projectId'))throw Error('THREAD_SCHEMA')
+      if(ids.has(t.id))throw Error('DUPLICATE_THREAD')
+      ids.add(t.id)
+      const status=t.status?.type??t.status
+      rows.push({source:'codex',id:t.id,title:t.title,updatedAt:t.updatedAt,unread:true,
+        state:['active','idle','notLoaded'].includes(status)?status:'unknown',
+        project:t.projectId===null?'none':'codex-'+t.projectId,
+        projectTitle:labels.get(t.projectId)||null})
+    }
+    cursor=page.nextCursor
+    if(cursor!==null){
+      if(typeof cursor!=='string'||!cursor)throw Error('INCOMPLETE_PAGE')
+      if(seen.has(cursor))throw Error('CURSOR_LOOP')
+      seen.add(cursor)
+    }
+  }while(cursor)
+  return {rows,batches}
+}
+
 async function directory(q, call) {
   if (q.op === 'projects') {
     const { projects } = await call('list_projects', {})
@@ -18,8 +52,11 @@ async function directory(q, call) {
   const full = sidebar && q.full === true
   if (full && q.cursor !== undefined) throw Error('INVALID_CURSOR')
   const labels = new Map()
+  let localProjects
+  if (q.codexUnread && (!full || q.project!=='all' || q.only))throw Error('OUT_OF_SCOPE')
   if (sidebar) {
     const { projects } = await call('list_projects', {})
+    if(q.codexUnread)localProjects=projects.filter(p=>p.projectKind==='local')
     for (const p of projects) if (p.projectKind === 'chatgpt' && typeof p.label === 'string')
       labels.set(p.projectId,p.label)
   }
@@ -52,8 +89,18 @@ async function directory(q, call) {
         }
       } else hits.set(t.id, row)
     }
-    if (full && nextCursor === null)
-      return { chats: [...hits.values()], nextCursor:null, total:hits.size, batches:i+1 }
+    if (full && nextCursor === null) {
+      const data={chats:[...hits.values()],nextCursor:null,total:hits.size,batches:i+1}
+      if(q.codexUnread){
+        const extra=await unreadCodex(call,localProjects)
+        data.codexUnread=extra.rows.length
+        data.codexBatches=extra.batches
+        data.chats.push(...extra.rows)
+        data.chats.sort((a,b)=>(b.updatedAt||0)-(a.updatedAt||0))
+        data.total=data.chats.length
+      }
+      return data
+    }
     if (q.op === 'chats' || (sidebar && !full)) return { chats: [...hits.values()], nextCursor }
     if (nextCursor === null) {
       if (q.chat) throw Error('OUT_OF_SCOPE')
@@ -126,7 +173,7 @@ async function perform(q, call, proof, pause, now) {
 
 export function instruction(q) {
   const send = q.op === 'send'
-  const functions = [directory, ...(q.chat ? [inspect] : []), ...(send ? [deliver] : []), perform]
+  const functions = [...(q.codexUnread?[unreadCodex]:[]),directory, ...(q.chat ? [inspect] : []), ...(send ? [deliver] : []), perform]
   return [
     'GPTMulti/1 ' + q.id,
     '以下のJavaScriptを内容を変えずにfunctions.execで一度だけ実行してください。' +

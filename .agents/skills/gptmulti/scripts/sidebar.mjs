@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
+import { DatabaseSync } from 'node:sqlite'
 import { hash, projectId, uuid } from './protocol.mjs'
 import { fail } from './local.mjs'
 
@@ -11,9 +12,20 @@ const safeName = value => Array.from(String(value??'').replace(/[\p{Cc}\p{Cf}]/g
   .replace(/\s+/g,' ').trim()).slice(0,100).join('')
 export const urlFor = id => ['https:','','chatgpt.com','c',id].join('/')
 
+const inbox='GPTMulti'
+const codexGroup=p=>typeof p==='string'&&p.startsWith('codex-')&&uuid.test(p.slice(6))
+const isCodex=row=>row.source==='codex'
+const refUrl=row=>isCodex(row)?['codex:','','threads',row.id].join('/'):urlFor(row.id)
+const shortcut=codex=>codex?'Codex.url':'ChatGPT.url'
+const branchName=(id,codex)=>'chat-'+key(codex?'codex:'+id:id)
+
 export function selectable(row) {
-  return uuid.test(row.id) && projectId.test(row.project) && !!safeName(row.title) &&
-    !!safeName(row.projectTitle)
+  if(!uuid.test(row.id)||!safeName(row.title))return false
+  if(isCodex(row)){
+    if(row.unread!==true)return false
+  }else if(row.source!==undefined&&row.source!=='chatgpt')return false
+  if(row.project==='none')return row.projectTitle==null
+  return (isCodex(row)?codexGroup(row.project):projectId.test(row.project))&&!!safeName(row.projectTitle)
 }
 
 export function selection(rows,numbers) {
@@ -22,20 +34,33 @@ export function selection(rows,numbers) {
   return [...numbers].sort((a,b)=>a-b).map(n=>{
     if (!Number.isSafeInteger(n) || n<1 || n>rows.length) fail('INVALID_SELECTION')
     const row = rows[n-1]
-    if (row.project==='none') fail('PROJECT_REQUIRED')
     if (!selectable(row)) fail('INCOMPLETE_CHAT')
     return row
   })
 }
 
-export function orca(args) {
+function orcaCommand(args) {
   // Pin calls to the local runtime. Never accept a host, a selector or a path from the visual.
   const env = {...process.env}
   delete env.ORCA_PAIRING_CODE
   delete env.ORCA_ENVIRONMENT
   const exe = env.ORCA_CLI_COMMAND || (env.ORCA_DEV_REPO_ROOT?'orca-dev':'orca.exe')
-  const p = spawnSync(exe,[...args,'--json'],{encoding:'utf8',windowsHide:true,timeout:45000,
-    maxBuffer:8*1024*1024,shell:false,env})
+  return [exe,[...args,'--json'],{encoding:'utf8',windowsHide:true,timeout:45000,
+    maxBuffer:8*1024*1024,shell:false,env}]
+}
+
+export function orca(args) {
+  return orcaResult(spawnSync(...orcaCommand(args)))
+}
+
+// Navigation waits for the HTTP response served by this same Node process.
+export async function orcaBrowser(args) {
+  const result=await new Promise(resolve=>execFile(...orcaCommand(args),
+    (err,stdout)=>resolve({stdout,status:err?1:0})))
+  return orcaResult(result)
+}
+
+function orcaResult(p){
   let data
   try {data=JSON.parse(p.stdout)} catch {fail('ORCA_UNAVAILABLE')}
   if (p.status!==0 || !data?.ok || !data.result) {
@@ -78,25 +103,73 @@ function createOrMatch(p,text) {
   if (!stat(p)) createFile(p,text)
   if (!stat(p)?.isFile() || fs.readFileSync(p,'utf8')!==text) fail('SIDEBAR_CONFLICT')
 }
+// Match live Orca identities, never titles, directory names or old journal hits.
+// Read only the provider ID on the current handle for each listed Codex agent.
+export function managedCodex(run=orca,file=path.join(process.env.APPDATA||'', 'orca','agent-session-domain.db')){
+  const listing=run(['agent','list'])
+  if(listing.truncated!==false||!Array.isArray(listing.agents))fail('ORCA_STATUS_UNKNOWN')
+  const agents=listing.agents.filter(a=>a.agent==='codex')
+  const managed=new Map()
+  if(!agents.length)return managed
+  if(!path.isAbsolute(file)||!stat(file)?.isFile())fail('ORCA_STATUS_UNKNOWN')
+  const db=new DatabaseSync(file,{readOnly:true,timeout:1500})
+  try{
+    const lookup=db.prepare("SELECT json_extract(record_json,'$.providerHandleChain[#-1].handle.threadId') AS thread FROM agent_session_records WHERE session_id=? AND json_extract(record_json,'$.provider')='codex'")
+    for(const a of agents){
+      if(!a.orcaSessionId)fail('ORCA_STATUS_UNKNOWN')
+      const id=lookup.get(a.orcaSessionId.replace(/^orca_session_id:/,''))?.thread
+      if(!uuid.test(id))fail('ORCA_STATUS_UNKNOWN')
+      if(managed.has(id))fail('ORCA_STATUS_UNKNOWN')
+      managed.set(id,{workspace:safeName(a.workspace),session:a.orcaSessionId,kind:a.kind,
+        state:a.state,title:safeName(a.title)})
+    }
+  }finally{db.close()}
+  return managed
+}
+
+export function destinations(rows,run=orca,lookup=managedCodex){
+  let links,managed
+  try{
+    const data=run(['worktree','list','--limit','10000'])
+    if(data.truncated===false&&Array.isArray(data.worktrees))
+      links=new Set(data.worktrees.map(w=>w.comment).filter(Boolean))
+  }catch{}
+  if(rows.some(isCodex)){
+    try{managed=lookup(run)}catch{}
+  }
+  return rows.map(row=>{
+    if(isCodex(row)&&managed?.has(row.id))return {block:'managed',workspace:managed.get(row.id).workspace}
+    if(links?.has(refUrl(row)))return {block:'registered'}
+    if(isCodex(row)&&(!managed||!links))return {block:'unknownOwner'}
+    return {}
+  })
+}
+
 function folderName(first) {
+  if(first.project==='none')return inbox
   const name=Array.from(safeName(first.projectTitle).replace(/[<>:"/\\|?*]/g,'_'))
     .slice(0,38).join('').replace(/[. ]+$/g,'')
-  return 'GPT - '+(name||'Project')+' ['+key(first.project).slice(0,6)+']'
+  return (isCodex(first)?'Codex - ':'GPT - ')+(name||'Project')+' ['+key(first.project).slice(0,6)+']'
 }
 export function managedProject(parent) {
   const m=readJson(path.join(parent,'project.json'))
-  if (!projectId.test(m.project) || path.basename(parent)!==key(m.project) ||
+  if(m.project==='none'){
+    if(m.first!==null||m.folder!==inbox||path.basename(parent)!==key('none'))fail('UNMANAGED_PROJECT')
+    return m
+  }
+  const codex=codexGroup(m.project)
+  if ((!projectId.test(m.project)&&!codex) || path.basename(parent)!==key(m.project) ||
       !uuid.test(m.first) || typeof m.folder!=='string' ||
-      !m.folder.startsWith('GPT - ') || /[\\/:<>|?*\p{Cc}\p{Cf}]/u.test(m.folder) ||
+      !m.folder.startsWith(codex?'Codex - ':'GPT - ') || /[\\/:<>|?*\p{Cc}\p{Cf}]/u.test(m.folder) ||
       !m.folder.endsWith(' ['+key(m.project).slice(0,6)+']')) fail('UNMANAGED_PROJECT')
   return m
 }
 function prepare(base,items) {
-  const first=items[0], parent=directory(base,key(first.project))
+  const first=items[0]??{project:'none'}, parent=directory(base,key(first.project))
   const marker=path.join(parent,'project.json')
   if (!stat(marker)) {
     if (fs.readdirSync(parent).length) fail('UNMANAGED_PROJECT')
-    createFile(marker,JSON.stringify({project:first.project,first:first.id,folder:folderName(first)}))
+    createFile(marker,JSON.stringify({project:first.project,first:first.project==='none'?null:first.id,folder:folderName(first)}))
   }
   const m=managedProject(parent)
   if (m.project!==first.project) fail('UNMANAGED_PROJECT')
@@ -111,14 +184,14 @@ function prepare(base,items) {
   if (!stat(path.join(main,'.git'))?.isDirectory() || !same(git(main,'rev-parse','--show-toplevel'),main)
       || git(main,'remote')) fail('UNMANAGED_PROJECT')
   const targets=items.map(row=>{
-    const branch='chat-'+key(row.id)
+    const branch=branchName(row.id,isCodex(row))
     const dir=m.first===row.id ? main : path.join(parent,branch)
     if (!stat(dir)) git(main,'worktree','add','--quiet','-b',branch,dir,'HEAD')
     if (!stat(dir)?.isDirectory() || !same(git(dir,'rev-parse','--show-toplevel'),dir) ||
         !same(git(dir,'rev-parse','--path-format=absolute','--git-common-dir'),path.join(main,'.git')))
       fail('UNMANAGED_PROJECT')
-    const url=urlFor(row.id)
-    createOrMatch(path.join(dir,'ChatGPT.url'),'[InternetShortcut]\r\nURL='+url+'\r\n')
+    const url=refUrl(row)
+    createOrMatch(path.join(dir,shortcut(isCodex(row))),'[InternetShortcut]\r\nURL='+url+'\r\n')
     return {dir,url,title:safeName(row.title)+' ['+key(row.id).slice(0,6)+']',id:row.id}
   })
   return {main,targets}
@@ -132,11 +205,19 @@ function one(rows,match,code) {
 }
 function bind(project,run,done) {
   const {main,targets}=project
-  const listing=()=>run(['repo','list']).repos
+  const listing=()=>{
+    const result=run(['repo','list'])
+    if(result.truncated)fail('INCOMPLETE_ORCA_LIST')
+    return result.repos
+  }
   const matches=r=>same(r.path,main)
   const existing=listing()
   if (!Array.isArray(existing)) fail('ORCA_SCHEMA')
-  if (!existing.some(matches)) run(['repo','add','--kind','git','--path',main])
+  if (!existing.some(matches)){
+    if(path.basename(main)===inbox&&existing.some(r=>r.displayName?.toLowerCase()===inbox.toLowerCase()))
+      fail('INBOX_NAME_CONFLICT')
+    run(['repo','add','--kind','git','--path',main])
+  }
   const repo=one(listing(),matches,'REPO_NOT_CONFIRMED')
   if (repo.kind!=='git' || repo.hiddenAt!=null || !repo.id) fail('CHECK_MANAGED_PROJECT')
   const ref='id:'+repo.id
@@ -150,6 +231,10 @@ function bind(project,run,done) {
   const find=(all,t)=>one(all,w=>w.repoId===repo.id && w.hostId==='local' && !w.isArchived &&
     w.id && same(w.path,t.dir),'WORKSPACE_NOT_CONFIRMED')
   const before=list()
+  if(path.basename(main)===inbox){
+    const home=find(before,{dir:main})
+    if(home.comment||repo.displayName!==inbox)fail('CHECK_MANAGED_PROJECT')
+  }
   for (const t of targets) {
     const w=find(before,t)
     if (w.comment && w.comment!==t.url) fail('SIDEBAR_CONFLICT')
@@ -180,12 +265,21 @@ export function inspectProject(parent,run=orca) {
   if(result.truncated!==false || !Array.isArray(result.worktrees)) fail('INCOMPLETE_ORCA_LIST')
   const seen=new Set()
   const workspaces=result.worktrees.map(w=>{
+    if(!w.id||w.repoId!==repo.id||w.hostId!=='local'||w.isArchived)fail('UNMANAGED_WORKSPACE')
+    if(m.project==='none'&&same(w.path,main)){
+      if(w.comment||seen.has(null))fail('UNMANAGED_WORKSPACE')
+      seen.add(null)
+      return {id:w.id,name:safeName(w.displayName),path:main}
+    }
     const id=String(w.comment).split('/').at(-1)
-    if(!uuid.test(id) || w.comment!==urlFor(id) || seen.has(id) || !w.id ||
-       w.repoId!==repo.id || w.hostId!=='local' || w.isArchived) fail('UNMANAGED_WORKSPACE')
-    seen.add(id)
-    const dir=id===m.first?main:path.join(parent,'chat-'+key(id))
-    const link=path.join(dir,'ChatGPT.url')
+    const codex=w.comment===refUrl({source:'codex',id})
+    if(!uuid.test(id)||(!codex&&w.comment!==urlFor(id))||
+       (m.project!=='none'&&codex!==codexGroup(m.project)))fail('UNMANAGED_WORKSPACE')
+    const ref=codex?'codex:'+id:id
+    if(seen.has(ref))fail('UNMANAGED_WORKSPACE')
+    seen.add(ref)
+    const dir=id===m.first?main:path.join(parent,branchName(id,codex))
+    const link=path.join(dir,shortcut(codex))
     if(!same(w.path,dir) || !stat(dir)?.isDirectory() || !same(fs.realpathSync.native(dir),dir) ||
        !stat(path.join(dir,'.git')) || !stat(link)?.isFile() ||
        fs.readFileSync(link,'utf8')!=='[InternetShortcut]\r\nURL='+w.comment+'\r\n' ||
@@ -193,15 +287,25 @@ export function inspectProject(parent,run=orca) {
       fail('UNMANAGED_WORKSPACE')
     return {id:w.id,name:safeName(w.displayName),path:dir}
   }).sort((a,b)=>a.path.localeCompare(b.path))
-  if(!seen.has(m.first) || fs.readdirSync(parent).length!==workspaces.length+1)
+  if(!seen.has(codexGroup(m.project)?'codex:'+m.first:m.first) || fs.readdirSync(parent).length!==workspaces.length+1)
     fail('INCOMPLETE_ORCA_LIST')
   return {repoId:repo.id,name:safeName(repo.displayName),path:main,hidden:repo.hiddenAt!=null,workspaces}
 }
 
-export function register(root,profile,rows,numbers,run=orca) {
-  const picked=selection(rows,numbers)
+export function register(root,profile,rows,numbers,run=orca,lookup=managedCodex) {
+  return addGroups(root,profile,selection(rows,numbers),run,lookup)
+}
+
+// Explicit provisioning is optional. Normal registration creates the inbox lazily.
+export function prepareInbox(root,profile,run=orca){
+  addGroups(root,profile,[],run,managedCodex)
+  return {ok:true,project:inbox}
+}
+
+function addGroups(root,profile,picked,run,lookup){
   if (!/^[a-z][a-z0-9-]{0,39}$/.test(profile)) fail('BAD_PROFILE')
   const groups=new Map()
+  if(!picked.length)groups.set('none',[])
   for (const row of picked) {
     if (!groups.has(row.project)) groups.set(row.project,[])
     groups.get(row.project).push(row)
@@ -213,6 +317,13 @@ export function register(root,profile,rows,numbers,run=orca) {
   createFile(lock,String(process.pid))
   const done=[]
   try {
+    if(picked.some(isCodex)){
+      const checks=destinations(picked,run,lookup)
+      for(const {block} of checks){
+        if(block==='unknownOwner')fail('ORCA_STATUS_UNKNOWN')
+        if(block==='managed'||block==='registered')fail('ALREADY_MANAGED')
+      }
+    }
     for(const items of groups.values())bind(prepare(base,items),run,done)
     return done
   } catch(e) {

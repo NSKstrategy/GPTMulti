@@ -9,7 +9,7 @@ import { promisify } from 'node:util'
 import { DatabaseSync } from 'node:sqlite'
 import { fail,readConfig } from './local.mjs'
 import { uuid } from './protocol.mjs'
-import { selectable,register,selection,orca,urlFor } from './sidebar.mjs'
+import { selectable,register,selection,orca,orcaBrowser,urlFor,prepareInbox,destinations,managedCodex } from './sidebar.mjs'
 import { taskManager } from './tasks.mjs'
 
 const root=path.resolve(import.meta.dirname,'../../../..')
@@ -45,7 +45,7 @@ function snapshot(profile,id,allowPast=false){
       result.created>Date.now()) fail('REFRESH_LIST')
   const {chats:rows,nextCursor:cursor,total}=result.untrustedData
   if(total!==undefined&&(total!==rows.length||cursor!==null||result.continuation))fail('INCOMPLETE_PAGE')
-  return {id,created:result.created,rows,total,more:!!cursor,cursor,continuation:result.continuation===true}
+  return {id,created:result.created,rows,total,codexUnread:result.untrustedData.codexUnread,more:!!cursor,cursor,continuation:result.continuation===true}
 }
 
 // Navigation accepts a direction only. Cursors, scope, verified snapshots and
@@ -103,15 +103,17 @@ function pageLoader(profile,config){
   }
 }
 
-export function render(board,{lang,live=false,demo=false,running=false,session}={}) {
-  const data={lang,live,demo,running,session,tasksOnly:!!board.tasksOnly,id:board.id,created:board.created,more:board.more,total:board.total,rows:[]}
+export function render(board,{lang,live=false,demo=false,running=false,session,checks=[]}={}) {
+  const data={lang,live,demo,running,session,tasksOnly:!!board.tasksOnly,id:board.id,created:board.created,more:board.more,total:board.total,codexUnread:board.codexUnread,rows:[]}
   const groups=new Map()
   for(const [index,r] of board.rows.entries()){
     if(!groups.has(r.project))groups.set(r.project,groups.size+1)
     const state=['active','idle','notLoaded'].includes(r.state)?r.state:'unknown'
-    data.rows.push({n:index+1,group:groups.get(r.project),projectTitle:String(r.projectTitle||''),
-      title:String(r.title||''),updatedAt:Number.isFinite(r.updatedAt)?r.updatedAt:null,state,unread:r.unread===true,none:r.project==='none',allowed:selectable(r),
-      canOpen:live&&r.project==='none'&&typeof r.id==='string'&&uuid.test(r.id)})
+    const codex=r.source==='codex'
+    const {block,workspace}=checks[index]??(codex?{block:'unknownOwner'}:{})
+    data.rows.push({n:index+1,codex,block,workspace,group:groups.get(r.project),projectTitle:String(r.projectTitle||''),
+      title:String(r.title||''),updatedAt:Number.isFinite(r.updatedAt)?r.updatedAt:null,state,unread:r.unread===true,none:r.project==='none',allowed:!block&&selectable(r),
+      canOpen:live&&!codex&&r.project==='none'&&typeof r.id==='string'&&uuid.test(r.id)})
   }
   const payload=JSON.stringify(data).replaceAll('<','\\u003c')
   const page=fs.readFileSync(path.join(import.meta.dirname,'picker.html'),'utf8')
@@ -120,8 +122,37 @@ export function render(board,{lang,live=false,demo=false,running=false,session}=
   return page
 }
 
-// Only the interactive renderer keeps a read-only page available after the
-// single submission. Neither GET nor reload renews the write deadline.
+// Neither GET nor reload renews the write deadline. Tab reuse must preserve
+// any pending selection, including rows checked on other pages.
+export function pickerTab(board,options,run=orca){
+  let tabs
+  try{tabs=run(['tab','list','--worktree','current']).tabs}catch{return}
+  if(!Array.isArray(tabs))return
+  let spare
+  for(const tab of tabs){
+    if(!tab.loaded||tab.title!=='GPTMulti'||!uuid.test(tab.browserPageId)||
+       !/^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{48}$/.test(tab.url))continue
+    const target=['--page',tab.browserPageId,'--expect-url',tab.url]
+    const expression=`(()=>{
+      const p=JSON.parse(document.getElementById('payload').textContent)
+      if(!p.live||p.tasksOnly||!p.session)return null
+      const count=document.getElementById('count').textContent
+      return {id:p.id,lang:p.lang,running:p.running,until:p.session.until,
+        empty:/ 0$/.test(count)&&!document.querySelector('input:checked')}
+    })()`
+    try{
+      const {result}=run(['eval',...target,'--expression',expression])
+      const info=typeof result==='string'?JSON.parse(result):result
+      if(!uuid.test(info?.id)||!Number.isSafeInteger(info.until))continue
+      if(info.until>Date.now()){
+        if(info.id===board.id&&info.lang===options.lang&&!!info.running===!!options.running)
+          return {current:tab.browserPageId}
+      }else if(info.empty&&(!spare||tab.active))spare={target,page:tab.browserPageId}
+    }catch{} // Unknown or changing tabs are never replaced.
+  }
+  return spare
+}
+
 export async function startPicker(html,apply,ttl=10*60*1000,viewMs=age,rows=[],manager=null,pages=null){
   const route='/'+randomBytes(24).toString('hex')
   const reloadable=typeof html==='function'
@@ -178,7 +209,7 @@ export async function startPicker(html,apply,ttl=10*60*1000,viewMs=age,rows=[],m
     if(req.method==='GET' && req.url.startsWith(chatPath)){
       const n=req.url.slice(chatPath.length)
       const row=/^[1-9]\d{0,8}$/.test(n)?rows[Number(n)-1]:null
-      if(row?.project!=='none'||typeof row.id!=='string'||!uuid.test(row.id))return reply(404,'{}')
+      if(row?.source==='codex'||row?.project!=='none'||typeof row.id!=='string'||!uuid.test(row.id))return reply(404,'{}')
       res.writeHead(302,{Location:urlFor(row.id),'Cache-Control':'no-store','Referrer-Policy':'no-referrer'})
       return res.end()
     }
@@ -237,6 +268,9 @@ export async function startPicker(html,apply,ttl=10*60*1000,viewMs=age,rows=[],m
     }catch {return reply(400,'{}')}
     if(Date.now()>=until)expire()
     if(used||closed)return reply(409,JSON.stringify({ok:false,error:'PICKER_CLOSED'}))
+    const append=pages&&body.append===true&&!body.cancel
+    if(append&&body.numbers.some(n=>session.added?.includes(n)))
+      return reply(409,JSON.stringify({ok:false,error:'ALREADY_MANAGED'}))
     used=true
     session.state='pending'
     clearTimeout(timer)
@@ -246,8 +280,16 @@ export async function startPicker(html,apply,ttl=10*60*1000,viewMs=age,rows=[],m
     }catch(e){output={ok:false,error:errorCode(e),confirmed:e.confirmed??[]}}
     session.state=!output.ok?'failure':output.cancelled?'cancelled':'done'
     session.count=output.confirmed?.length??0
-    if(session.state==='done')session.added=body.numbers
-    reply(output.ok?200:409,JSON.stringify({ok:output.ok,error:output.error,count:session.count}))
+    if(session.state==='done'){
+      session.added=[...(session.added||[]),...body.numbers]
+      if(append&&!closed&&Date.now()<until){
+        used=false
+        session.state='ready'
+        timer=setTimeout(expire,until-Date.now())
+      }
+    }
+    reply(output.ok?200:409,JSON.stringify({ok:output.ok,error:output.error,count:session.count,
+      ready:session.state==='ready'}))
     finish(output)
     if(!reloadable)stop()
   })
@@ -282,11 +324,29 @@ function sample(){
 async function main(){
   if(fs.realpathSync.native(process.cwd())!==fs.realpathSync.native(root))fail('RUN_FROM_GPTMULTI_ROOT')
   const {values:v,tokens}=parseArgs({tokens:true,options:Object.fromEntries(
-    ['id','profile','add','lang','approved','inline','open','reopen','sample','running','tasks','list-tasks'].map(k=>[k,{type:
+    ['id','profile','add','lang','approved','inline','open','reopen','sample','running','tasks','list-tasks','inbox','targets'].map(k=>[k,{type:
       ['id','profile','add','lang'].includes(k)?'string':'boolean'}]))})
-  if (tokens.length!==Object.keys(v).length || [v.inline,v.open,v.reopen,v.add!==undefined,v.sample,v.tasks,v['list-tasks']].filter(Boolean).length!==1 ||
-      ((v.tasks||v['list-tasks'])&&(v.id!==undefined||v.running))||
-      !!v.approved!==(v.add!==undefined) || (v.lang && !['ja','en','zh'].includes(v.lang)))fail('PANEL_USAGE')
+  if (tokens.length!==Object.keys(v).length || [v.inline,v.open,v.reopen,v.add!==undefined,v.sample,v.tasks,v['list-tasks'],v.inbox,v.targets].filter(Boolean).length!==1 ||
+      ((v.tasks||v['list-tasks']||v.inbox)&&(v.id!==undefined||v.running))||
+      !!v.approved!==(v.add!==undefined||!!v.inbox) || (v.lang && !['ja','en','zh'].includes(v.lang)))fail('PANEL_USAGE')
+  if(v.targets){
+    if(!/^[a-z][a-z0-9-]{0,39}$/.test(v.profile??'')||v.running)fail('PANEL_USAGE')
+    const c=readConfig(path.join(root,'.gptmulti',v.profile+'.json'),v.profile)
+    if(c.project!=='all'||c.only)fail('OUT_OF_SCOPE')
+    const page=v.id?snapshot(v.profile,v.id,true):null
+    const targets=[]
+    for(const [id,a] of managedCodex()){
+      const n=page?.rows.findIndex(r=>r.source==='codex'&&r.id===id)
+      if(a.kind==='chat'&&id!==c.relay&&(!page||n>=0))targets.push({...a,n:page?n+1:undefined})
+    }
+    return {profile:v.profile,untrustedData:targets}
+  }
+  if(v.inbox){
+    if(!/^[a-z][a-z0-9-]{0,39}$/.test(v.profile??''))fail('BAD_PROFILE')
+    const c=readConfig(path.join(root,'.gptmulti',v.profile+'.json'),v.profile)
+    if(!['all','none'].includes(c.project))fail('OUT_OF_SCOPE')
+    return prepareInbox(root,v.profile)
+  }
   if (v.sample)return savePreview(render(sample(),{lang:v.lang,demo:true,running:v.running}),true)
   if(v['list-tasks'])return {profile:v.profile,untrustedData:taskManager(root,v.profile).list()}
   if(v.reopen && v.id===undefined)v.id=lastSidebar(root,v.profile)
@@ -296,7 +356,8 @@ async function main(){
       if(v.tasks||JSON.stringify(snapshot(v.profile,page.id))!==JSON.stringify(page))fail('REFRESH_LIST')
     }
     return {board:page,rows:page.rows,manager:taskManager(root,v.profile,page.rows,verify),
-      html:session=>render(page,{lang:v.lang,live:true,running:v.running,session}),
+      html:session=>render(page,{lang:v.lang,live:true,running:v.running,session,
+        checks:page.tasksOnly?[]:destinations(page.rows)}),
       apply:numbers=>{
         selection(page.rows,numbers)
         verify()
@@ -307,7 +368,13 @@ async function main(){
     if(!/^[1-9]\d{0,8}(,[1-9]\d{0,8})*$/.test(v.add))fail('INVALID_SELECTION')
     return {ok:true,confirmed:build(board).apply(v.add.split(',').map(Number))}
   }
-  if(v.inline)return savePreview(render(board,{lang:v.lang,running:v.running}),false)
+  if(v.inline)return savePreview(render(board,{lang:v.lang,running:v.running,
+    checks:board.codexUnread===undefined?[]:destinations(board.rows)}),false)
+  const tab=v.tasks?null:pickerTab(board,v)
+  if(tab?.current){
+    orca(['tab','switch','--page',tab.current,'--focus'])
+    return {ok:true,reused:true,id:board.id}
+  }
   const remaining=board.created+age-Date.now()
   const config=readConfig(path.join(root,'.gptmulti',v.profile+'.json'),v.profile)
   const scope=config.only?'single':config.project==='all'?'all':config.project==='none'?'none':'project'
@@ -316,7 +383,10 @@ async function main(){
   const picker=await startPicker(first.html,first.apply,Math.min(10*60*1000,remaining),age,
     first.rows,first.manager,pages)
   try{
-    orca(['tab','create','--url',picker.url,'--focus'])
+    if(tab?.target){
+      await orcaBrowser(['goto',...tab.target,'--url',picker.url])
+      await orcaBrowser(['tab','switch','--page',tab.page,'--focus'])
+    }else await orcaBrowser(['tab','create','--url',picker.url,'--focus'])
     console.error('PICKER_OPEN '+board.id)
   }catch(e){picker.cancel();throw e}
   if(v.tasks)return {ok:true,view:'tasks',profile:v.profile}

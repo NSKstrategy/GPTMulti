@@ -23,7 +23,7 @@ export function taskManager(root,profile,rows=[],verify=()=>{}) {
   }
   const c=config()
   const scope=hash(JSON.stringify([profile,c.relay,c.project,c.only]))
-  const numbers=new Map(rows.map((r,i)=>[r.id,i+1]))
+  const numbers=new Map(rows.flatMap((r,i)=>r.source==='codex'?[]:[[r.id,i+1]]))
   function access(mode,fn){
     if(JSON.stringify(config())!==JSON.stringify(c))fail('PROFILE_CHANGED')
     const stat=fs.lstatSync(file,{throwIfNoEntry:false})
@@ -57,7 +57,7 @@ export function taskManager(root,profile,rows=[],verify=()=>{}) {
     if(action==='track'){
       if(!Number.isSafeInteger(n)||n<1||n>rows.length)fail('INVALID_SELECTION')
       const row=rows[n-1]
-      if(!['all','none'].includes(c.project)||row.project!=='none'||!uuid.test(row.id)||
+      if(row.source==='codex'||!['all','none'].includes(c.project)||row.project!=='none'||!uuid.test(row.id)||
          !label(row.title)||(c.only&&row.id!==c.only))fail('OUT_OF_SCOPE')
       verify()
       access('track',db=>db.prepare("INSERT INTO followups VALUES (?,?,?,?,'doing',1,?) "+

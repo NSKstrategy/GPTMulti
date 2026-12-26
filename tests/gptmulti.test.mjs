@@ -11,8 +11,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { spawnSync } from 'node:child_process'
 import { files, findings, verifySkill } from '../tools/check-release.mjs'
 import { installPaths, request, submit, observe, setupStep } from '../.agents/skills/gptmulti/scripts/cli.mjs'
-import { render, startPicker, lastSidebar, historyPages } from '../.agents/skills/gptmulti/scripts/panel.mjs'
-import { register, selection } from '../.agents/skills/gptmulti/scripts/sidebar.mjs'
+import { render, startPicker, lastSidebar, historyPages, pickerTab } from '../.agents/skills/gptmulti/scripts/panel.mjs'
+import { register, selection, managedCodex, destinations, prepareInbox, inspectProject } from '../.agents/skills/gptmulti/scripts/sidebar.mjs'
 import { taskManager } from '../.agents/skills/gptmulti/scripts/tasks.mjs'
 import { clean } from '../.agents/skills/gptmulti/scripts/clean.mjs'
 import { cleanView } from '../.agents/skills/gptmulti/scripts/clean-view.mjs'
@@ -567,11 +567,12 @@ test('sidebar only lists ChatGPT metadata with independent status and unread fla
   const sendInjected=await simulate(query,reports,x=>{x[1].tool='send_message_to_thread'})
   assert(!sendInjected.data)
 })
-test('projectless or ambiguous selection refuses the entire batch before any write',t=>{
+test('invalid or ambiguous selection refuses the entire batch before any write',t=>{
   const rows=boardRows(),root=temporaryRoot(t)
-  for(const list of [[1,3],[0],[4],[1,1],[],['2'],[1.2]]) {
+  assert.equal(selection(rows,[1,3]).length,2)
+  for(const list of [[0],[4],[1,1],[],['2'],[1.2]]) {
     assert.throws(()=>register(root,'demo',rows,list,()=>assert.fail('no Orca call')),
-      /INVALID_SELECTION|PROJECT_REQUIRED/)
+      /INVALID_SELECTION/)
   }
   assert.deepEqual(fs.readdirSync(root),[])
   assert.throws(()=>selection([{...rows[0],projectTitle:null}],[1]),/INCOMPLETE_CHAT/)
@@ -586,7 +587,7 @@ test('picker treats title markup and replacement syntax as data and hides servic
   assert(!page.includes(c.project))
   const payload=JSON.parse(page.split('id="payload" type="application/json">')[1].split('</script>')[0])
   assert.equal(payload.rows[0].title,rows[0].title)
-  assert.equal(payload.rows[2].allowed,false)
+  assert.equal(payload.rows[2].allowed,true)
   assert.equal(payload.rows[2].none,true)
   assert.equal(payload.live,false)
 })
@@ -596,12 +597,12 @@ test('one sidebar request follows every batch and keeps stable numbers across fi
     status:i===403?'active':'idle',isUnread:i===201,updatedAt:1000-i}))
   const batches=Array.from({length:9},(_,i)=>({threads:rows.slice(i*50,i*50+50),nextCursor:i===8?null:'next'+i}))
   const projects=[{projectKind:'chatgpt',projectId:c.project,label:'Group'}]
-  const {calls,data}=await simulate(q,[{projects},...batches])
+  const {calls,data}=await simulate(q,[{projects},...batches,{threads:[],nextCursor:null}])
   assert.equal(data.total,404)
   assert.equal(data.batches,9)
   assert.equal(data.nextCursor,null)
   assert.equal(calls.filter(x=>x.tool==='list_projects').length,1)
-  assert.deepEqual(calls.slice(1).map(x=>x.arguments.cursor),[undefined,...batches.slice(0,-1).map(x=>x.nextCursor)])
+  assert.deepEqual(calls.slice(1,-1).map(x=>x.arguments.cursor),[undefined,...batches.slice(0,-1).map(x=>x.nextCursor)])
   assert.deepEqual(data.chats.map(x=>x.id),rows.map(x=>x.id))
   const html=render({id:q.id,total:data.total,rows:data.chats},{live:true,lang:'ja'})
   const payload=JSON.parse(html.split('id="payload" type="application/json">')[1].split('</script>')[0])
@@ -618,6 +619,37 @@ test('one sidebar request follows every batch and keeps stable numbers across fi
   assert.equal(view(payload.rows.filter(x=>x.unread),0).items[0].n,202)
   assert.equal(view([],0).last,0)
   assert(!html.includes(rows[403].id))
+})
+
+test('sort all matching rows before paging, keep original IDs, tie order and undated rows last',()=>{
+  const rows=Array.from({length:106},(_,i)=>({...boardRows()[2],title:'Task '+(i+1),
+    unread:i%2===1,updatedAt:1700000000+i}))
+  const html=render({rows,total:rows.length,created:Date.now(),id:randomUUID()},{lang:'ja'})
+  const data=JSON.parse(html.split('id="payload" type="application/json">')[1].split('</script>')[0])
+  const code=html.slice(html.indexOf('function windowOf('),html.indexOf('function changePage('))+
+    html.slice(html.indexOf('const timeOf='),html.indexOf('const formatTime='))+
+    html.slice(html.indexOf('function sortRows('),html.indexOf('function drawPages('))
+  const {sortRows,windowOf}=runInNewContext(code+';({sortRows,windowOf})',{projectLabel:r=>r.workspace||r.projectTitle})
+  const order=(list,k,d=false)=>Array.from(sortRows(list,k,d,new Intl.Collator('ja',{numeric:true}).compare))
+  const ns=items=>items.map(r=>r.n)
+  const before=ns(data.rows)
+  const filtered=data.rows.filter(r=>r.unread)
+  const sorted=order(filtered,'date',true)
+  assert.equal(windowOf(sorted,0).items[0].n,106)
+  assert.deepEqual(ns(windowOf(sorted,1).items),[6,4,2])
+  assert.equal(order(data.rows,'title',true)[0].n,106)
+  assert.deepEqual(ns(data.rows),before)
+  assert.equal(selection(rows,[sorted[0].n])[0].id,rows[105].id)
+  const small=[{n:1,title:'Task 10',updatedAt:1700000000,state:'idle',workspace:'B'},
+    {n:2,title:'Task 2',updatedAt:1700000000000,state:'active',codex:true,projectTitle:'A'},
+    {n:3,title:'',state:'idle',unread:true,projectTitle:'C'}]
+  assert.deepEqual(ns(order(small,'title')),[2,1,3])
+  assert.deepEqual(ns(order(small,'title',true)),[1,2,3])
+  assert.deepEqual(ns(order(small,'status')),[2,3,1])
+  assert.deepEqual(ns(order(small,'type')),[1,3,2])
+  assert.deepEqual(ns(order(small,'project')),[2,1,3])
+  assert.deepEqual(ns(order(small,'date',true)),[1,2,3])
+  assert.deepEqual(ns(order(small,'')),[1,2,3])
 })
 
 test('full sidebar accepts empty filtered batches but refuses incomplete or repeated evidence',async()=>{
@@ -901,12 +933,91 @@ test('reopen picks only a completed sidebar request from the same relay',t=>{
   assert.equal(lastSidebar(root,'qa'),expected)
 })
 
-test('local project and separate worktrees are idempotent with a mock Orca runtime',t=>{
-  const root=temporaryRoot(t),rows=boardRows(),repos=[],worktrees=[]
+test('mixed picker includes only local unread Codex, never sends its IDs to ChatGPT',async t=>{
+  const q=request({...c,project:'all'},'sidebar',{},randomUUID())
+  const id=randomUUID(),projectId=randomUUID()
+  const u={id,hostId:'local',kind:'codex',projectId:null,title:'task',summary:'secret',isUnread:true,updatedAt:50}
+  const replies=[{projects:[{projectKind:'local',projectId,label:'Work'}]},
+    {threads:[{...row,projectId:null,isUnread:true,updatedAt:10}],nextCursor:null},
+    {threads:[u,{...u,hostId:'remote'},{...u,isUnread:false}],nextCursor:'follow'},
+    {threads:[{...u,id:randomUUID(),projectId,updatedAt:30}],nextCursor:null}]
+  const {calls,data}=await simulate(q,replies)
+  assert.deepEqual(calls.slice(2).map(x=>x.arguments.source),['codex','codex'])
+  assert.equal(data.codexUnread,2)
+  assert.equal(data.total,3)
+  assert.equal(data.chats[0].project,'none')
+  assert.equal(data.chats[1].projectTitle,'Work')
+  assert.equal(selection(data.chats,[1,2,3]).length,3)
+  assert(!JSON.stringify(data).includes('secret'))
+  assert.equal((await simulate(q,replies.slice(0,3))).error,'MISSING_EVIDENCE')
+  assert.equal((await simulate(q,[...replies.slice(0,3),{threads:[u],nextCursor:null}])).error,'DUPLICATE_THREAD')
+  const picker=await startPicker('test',()=>assert.fail(),5000,6000,data.chats)
+  t.after(picker.cancel)
+  assert.equal((await fetch(picker.url+'/chat/1',{redirect:'manual'})).status,404)
+})
+
+test('Orca matches the current Codex handle by ID and rejects duplicate or uncertain writes',t=>{
+  const root=temporaryRoot(t),dbFile=path.join(root,'orca.sqlite')
+  const rows=[boardRows()[2],{...boardRows()[2],source:'codex'}]
+  const db=new DatabaseSync(dbFile)
+  db.exec('CREATE TABLE agent_session_records(session_id TEXT,record_json TEXT)')
+  db.prepare('INSERT INTO agent_session_records VALUES(?,?)').run('abc',JSON.stringify({
+    provider:'codex',providerHandleChain:rows.map(r=>({handle:{threadId:r.id}}))}))
+  db.close()
+  const agent={agent:'codex',orcaSessionId:'orca_session_id:abc',workspace:'Work',kind:'chat'}
+  const run=([cmd,op])=>{
+    assert.equal(op,'list')
+    return {truncated:false,agents:[agent],worktrees:[]}
+  }
+  const lookup=()=>managedCodex(run,dbFile)
+  assert.equal(lookup().size,1)
+  assert.deepEqual(destinations(rows,run,lookup),[{}, {block:'managed',workspace:'Work'}])
+  const bad=()=>{throw Error('unavailable')}
+  assert.equal(destinations(rows,run,bad)[1].block,'unknownOwner')
+  assert.throws(()=>register(root,'demo',rows,[1,2],run,lookup),/ALREADY_MANAGED/)
+  assert.throws(()=>register(root,'demo',rows,[2],run,bad),/ORCA_STATUS_UNKNOWN/)
+  assert.throws(()=>selection([{...rows[1],unread:false}],[1]),/INCOMPLETE_CHAT/)
+})
+
+test('reuse live matching pickers, replace only expired empty picker tabs',()=>{
+  const board={id:randomUUID()},opts={lang:'ja'}
+  const tab={loaded:true,title:'GPTMulti',browserPageId:randomUUID(),url:'http://127.0.0.1:1234/'+'a'.repeat(48)}
+  const info={id:board.id,lang:'ja',until:Date.now()+10000,empty:false}
+  const run=args=>args[0]==='tab'?{tabs:[tab]}:{result:JSON.stringify(info)}
+  assert.equal(pickerTab(board,opts,run).current,tab.browserPageId)
+  assert.equal(pickerTab(board,{running:true},run),undefined)
+  info.until=Date.now()-1
+  assert.equal(pickerTab(board,opts,run),undefined)
+  info.empty=true
+  assert.deepEqual(pickerTab(board,opts,run).target,['--page',tab.browserPageId,'--expect-url',tab.url])
+  tab.url='https://example.com'
+  assert.equal(pickerTab(board,opts,run),undefined)
+})
+
+test('picker can add successively without replaying a prior selection',async t=>{
+  const rows=boardRows(),events=[]
+  const pages=historyPages({rows,created:Date.now()},()=>assert.fail(),b=>({
+    board:b,rows,html:s=>JSON.stringify(s),apply:ns=>{events.push(ns);return ns}}))
+  const a=pages.current()
+  const p=await startPicker(a.html,a.apply,5000,10000,rows,null,pages)
+  t.after(p.cancel)
+  const {pageKey}=await (await fetch(p.url)).json()
+  const add=n=>fetch(p.url,{method:'POST',headers:{origin:new URL(p.url).origin,
+    'Content-Type':'application/json'},body:JSON.stringify({pageKey,cancel:false,append:true,numbers:[n]})})
+  assert.equal((await (await add(1)).json()).ready,true)
+  assert.equal((await add(1)).status,409)
+  assert.equal((await add(3)).status,200)
+  assert.deepEqual((await (await fetch(p.url)).json()).added,[1,3])
+  assert.deepEqual(events,[[1],[3]])
+})
+
+function mockRuntime(t){
+  const root=temporaryRoot(t),repos=[],worktrees=[]
   let writes=0
   function mock(args){
     const action=args.slice(0,2).join(' ')
     const get=key=>args[args.indexOf(key)+1]
+    if(action==='agent list')return {agents:[],truncated:false}
     if(action==='repo list')return {repos}
     if(action==='repo hide'||action==='repo unhide'){
       assert.deepEqual(args.slice(2),['--repo','id:example'])
@@ -926,6 +1037,7 @@ test('local project and separate worktrees are idempotent with a mock Orca runti
       return {}
     }
     if(action==='worktree list'){
+      if(!repos.length)return {worktrees,truncated:false}
       const base=path.dirname(repos[0].path)
       for(const name of fs.readdirSync(base)){
         const dir=path.join(base,name)
@@ -943,15 +1055,37 @@ test('local project and separate worktrees are idempotent with a mock Orca runti
     }
     assert.fail('unexpected operation')
   }
+  return {root,repos,worktrees,mock,get writes(){return writes}}
+}
+
+test('GPTMulti inbox is local, shared by both types, and cannot take over an existing project',t=>{
+  const {root,repos,worktrees,mock}=mockRuntime(t)
+  repos.push({path:root,displayName:'GPTMulti'})
+  assert.throws(()=>prepareInbox(root,'demo',mock),/INBOX_NAME_CONFLICT/)
+  repos.pop()
+  for(let i=0;i<2;i++)assert.equal(prepareInbox(root,'demo',mock).project,'GPTMulti')
+  assert.equal(worktrees.length,1)
+  const rows=[boardRows()[2],{...boardRows()[2],source:'codex'}]
+  assert.deepEqual(register(root,'demo',rows,[1,2],mock).map(r=>r.project),['GPTMulti','GPTMulti'])
+  assert.equal(repos.length,1)
+  assert.equal(worktrees.length,3)
+  assert.equal(inspectProject(path.dirname(repos[0].path),mock).workspaces.length,3)
+  assert.equal(clean(root,[],mock).projects.length,1)
+  assert(fs.existsSync(path.join(worktrees.find(w=>w.comment?.startsWith('codex:')).path,'Codex.url')))
+  assert.throws(()=>register(root,'demo',rows,[2],mock),/ALREADY_MANAGED/)
+})
+
+test('local project and separate worktrees are idempotent with a mock Orca runtime',t=>{
+  const rt=mockRuntime(t),{root,repos,worktrees,mock}=rt,rows=boardRows()
   assert.equal(register(root,'demo',rows,[1],mock).length,1)
   const result=register(root,'demo',rows,[2,1],mock)
   assert.deepEqual(result.map(t=>t.chat),rows.slice(0,2).map(t=>t.id))
   assert.equal(repos.length,1)
   assert.equal(worktrees.length,2)
   assert.notEqual(result[0].workspace,result[1].workspace)
-  const prev=writes
+  const prev=rt.writes
   assert.deepEqual(register(root,'demo',rows,[2,1],mock),result)
-  assert.equal(prev,writes)
+  assert.equal(prev,rt.writes)
   for(const w of worktrees)assert(fs.readFileSync(path.join(w.path,'ChatGPT.url'),'utf8').includes(w.comment))
   const note=path.join(worktrees[0].path,'personal.txt')
   fs.writeFileSync(note,'keep')
@@ -962,7 +1096,7 @@ test('local project and separate worktrees are idempotent with a mock Orca runti
   const hide=toggle('hide')
   assert.equal(hide.affected,2)
   assert.equal(hide.stopsJobs,false)
-  assert.equal(writes,prev)
+  assert.equal(rt.writes,prev)
   const oldName=worktrees[0].displayName
   worktrees[0].displayName='changed'
   assert.throws(()=>toggle('hide',hide),/PREVIEW_CHANGED/)
@@ -970,18 +1104,18 @@ test('local project and separate worktrees are idempotent with a mock Orca runti
   worktrees.push({...worktrees[0],id:'foreign',path:root})
   assert.throws(()=>toggle('hide',hide),/UNMANAGED_WORKSPACE/)
   worktrees.pop()
-  assert.equal(writes,prev)
+  assert.equal(rt.writes,prev)
   assert.equal(toggle('hide',hide).project.hidden,true)
   assert.throws(()=>toggle('hide',hide),/ALREADY_IN_REQUESTED_STATE/)
   assert.equal(toggle('show',toggle('show')).project.hidden,false)
-  assert.equal(writes,prev+2)
+  assert.equal(rt.writes,prev+2)
   assert.equal(fs.readFileSync(note,'utf8'),'keep')
   worktrees[0].comment='edited'
   assert.throws(()=>toggle('hide'),/UNMANAGED_WORKSPACE/)
   assert.throws(()=>register(root,'demo',rows,[1,2],mock),/SIDEBAR_CONFLICT/)
 })
 
-test('installed panel replays a verified listing, preserves numbering and refuses unassigned work',async t=>{
+test('installed panel replays a verified listing, preserves numbering and refuses out-of-range work',async t=>{
   const root=temporaryRoot(t),home=path.join(root,'home'),scratch=path.join(root,'scratch')
   const prefix='.agents/skills/gptmulti/'
   for(const f of files.filter(x=>x.startsWith(prefix))){
@@ -996,6 +1130,7 @@ test('installed panel replays a verified listing, preserves numbering and refuse
   const cfg={...c,profile:'catalog',project:'all',home,exe:path.join(root,'codex.exe'),timeout:120}
   fs.writeFileSync(path.join(dir,'catalog.json'),JSON.stringify(cfg))
   const q=request(cfg,'sidebar',{},randomUUID())
+  delete q.codexUnread // Legacy verified snapshot has only ChatGPT records.
   const {calls}=await simulate(q,[{projects:[{projectId:c.project,label:'Demo',projectKind:'chatgpt'}]},
     {threads:[{...row,status:'active'},{...row,id:randomUUID(),projectId:null}],nextCursor:null}])
   const log=path.join(home,'sessions','log-'+c.relay+'.jsonl')
@@ -1021,9 +1156,9 @@ test('installed panel replays a verified listing, preserves numbering and refuse
   const page=fs.readFileSync(path.join(scratch,fs.readdirSync(scratch)[0]),'utf8')
   const data=JSON.parse(page.split('id="payload" type="application/json">')[1].split('</script>')[0])
   assert.equal(data.running,true)
-  assert.deepEqual(data.rows.map(x=>[x.n,x.allowed]),[[1,true],[2,false]])
+  assert.deepEqual(data.rows.map(x=>[x.n,x.allowed]),[[1,true],[2,true]])
   assert.equal(panel('--add','1').error,'PANEL_USAGE')
-  assert.equal(panel('--approved','--add','2').error,'PROJECT_REQUIRED')
+  assert.equal(panel('--approved','--add','3').error,'INVALID_SELECTION')
   assert.equal(lastSidebar(root,'catalog'),q.id)
   assert.equal(panel('--reopen','--approved','--add','1').error,'PANEL_USAGE')
   fs.writeFileSync(path.join(dir,'catalog.json'),JSON.stringify({...cfg,project:'none'}))
